@@ -5,11 +5,13 @@
 # behaviour is the point: this hardware is exactly what the role must not
 # act on.
 #
-# Everything this play fakes lives under a temporary directory. The role
-# exposes the driver paths as variables, so the play never writes to
-# /usr/lib/nvidia or /run/nvidia and is safe to run on a host that has
-# the real vGPU driver installed. Only the role's own artifacts, the unit
-# and its script, land in their real locations.
+# The driver paths and the PCI root are variables pointed at a temporary
+# directory, so the play never writes to /usr/lib/nvidia or /run/nvidia,
+# and the bind unit it enables looks for its card there. It is still not
+# for a host with a real vGPU driver: the restore script calls the host's
+# own nvidia-smi, which can change the MIG mode of a real card, and the
+# play replaces the role's real units with test ones and removes them at
+# the end.
 #
 # Run with become; the role installs into /usr/local/sbin and
 # /etc/systemd/system.
@@ -26,9 +28,12 @@
     _fake_operator_driver: /tmp/cozystack-vgpu-host-test/run/nvidia/driver/usr/lib/nvidia/sriov-manage
     _script: /usr/local/sbin/cozystack-nvidia-vgpu-restore
     _unit: /etc/systemd/system/cozystack-nvidia-vgpu-restore.service
+    _bind_script: /usr/local/sbin/cozystack-nvidia-vfio-bind
+    _bind_unit: /etc/systemd/system/cozystack-nvidia-vfio-bind.service
     cozystack_enable_nvidia_vgpu_host: true
     cozystack_nvidia_vgpu_sriov_manage: /tmp/cozystack-vgpu-host-test/usr/lib/nvidia/sriov-manage
     cozystack_nvidia_vgpu_operator_driver_root: /tmp/cozystack-vgpu-host-test/run/nvidia/driver
+    cozystack_nvidia_vgpu_pci_root: /tmp/cozystack-vgpu-host-test/pci
     cozystack_nvidia_vgpu_devices:
       - address: "0000:41:00.0"
         sriov: true
@@ -38,6 +43,8 @@
           "0000:41:00.5": 1160
       - address: "GPU-12345678-1234-1234-1234-123456789abc"
         sriov: true
+      - address: "0000:42:00.0"
+        vfio: true
 
   tasks:
     - name: Start from a clean temporary tree
@@ -59,10 +66,35 @@
         src: "{{ _unit }}"
       register: _rendered_unit
 
+    - name: Read back the rendered vfio-pci bind script
+      ansible.builtin.slurp:
+        src: "{{ _bind_script }}"
+      register: _rendered_bind_script
+
+    - name: Read back the rendered vfio-pci bind unit
+      ansible.builtin.slurp:
+        src: "{{ _bind_unit }}"
+      register: _rendered_bind_unit
+
     - name: Set rendered content facts
       ansible.builtin.set_fact:
         _script_text: "{{ _rendered_script.content | b64decode }}"
         _unit_text: "{{ _rendered_unit.content | b64decode }}"
+        _bind_script_text: "{{ _rendered_bind_script.content | b64decode }}"
+        _bind_unit_text: "{{ _rendered_bind_unit.content | b64decode }}"
+
+    - name: Read whether the bind unit is enabled
+      ansible.builtin.systemd:
+        name: cozystack-nvidia-vfio-bind.service
+      register: _bind_unit_state
+
+    - name: Assert the bind unit is enabled for the next boot
+      ansible.builtin.assert:
+        that:
+          - _bind_unit_state.status.UnitFileState == 'enabled'
+        fail_msg: >-
+          A card is given whole, so the bind unit must be enabled. Got
+          {{ _bind_unit_state.status.UnitFileState }}.
 
     - name: Assert the script never resets a GPU
       ansible.builtin.assert:
@@ -123,10 +155,47 @@
           The unit must carry the host-driver condition, order after the
           driver's own daemons, and require nothing.
 
-    - name: Check the rendered script parses
+    # The bind unit only helps if it runs before anything that could hold
+    # the card on the nvidia driver or advertise it to the cluster.
+    - name: Assert the bind unit is ordered ahead of the driver and the kubelet
+      ansible.builtin.assert:
+        that:
+          - "'Type=oneshot' in _bind_unit_text"
+          - "'Requires=' not in _bind_unit_text"
+          - "'ConditionPathExists=' not in _bind_unit_text"
+          # One card given whole: 30 s for the run, 30 s per card.
+          - "'TimeoutStartSec=60' in _bind_unit_text"
+          - _bind_before is superset(_bind_must_precede)
+          - "'bind_to_vfio 0000:42:00.0' in _bind_script_text"
+          - "'bind_to_vfio GPU-' not in _bind_script_text"
+          - "'ensure_vfs 0000:42:00.0' not in _script_text"
+        fail_msg: >-
+          The bind unit must be a oneshot ordered before the vGPU daemons,
+          the restore unit and every kubelet unit, and act only on the
+          card declared with vfio. Got Before={{ _bind_before }}
+      vars:
+        _bind_must_precede:
+          - nvidia-vgpu-mgr.service
+          - nvidia-vgpud.service
+          - nvidia-persistenced.service
+          - nvidia-fabricmanager.service
+          - nvidia-dcgm.service
+          - cozystack-nvidia-vgpu-restore.service
+          - k3s.service
+          - k3s-agent.service
+          - rke2-server.service
+          - rke2-agent.service
+          - kubelet.service
+        _bind_before: >-
+          {{ _bind_unit_text | regex_findall('(?m)^Before=(.*)$') | join(' ') | split }}
+
+    - name: Check the rendered scripts parse
       ansible.builtin.command:
-        cmd: "bash -n {{ _script }}"
+        cmd: "bash -n {{ item }}"
       changed_when: false
+      loop:
+        - "{{ _script }}"
+        - "{{ _bind_script }}"
 
     # Presence is proven by the run itself. `command -v shellcheck` looks
     # portable but is not: `command` is a shell builtin, this module
@@ -136,15 +205,21 @@
         cmd: shellcheck --version
       changed_when: false
 
-    - name: Lint the rendered script
+    - name: Lint the rendered scripts
       ansible.builtin.command:
-        cmd: "shellcheck --shell=bash {{ _script }}"
+        cmd: "shellcheck --shell=bash {{ item }}"
       changed_when: false
+      loop:
+        - "{{ _script }}"
+        - "{{ _bind_script }}"
 
-    - name: Verify the rendered unit
+    - name: Verify the rendered units
       ansible.builtin.command:
-        cmd: "systemd-analyze verify {{ _unit }}"
+        cmd: "systemd-analyze verify {{ item }}"
       changed_when: false
+      loop:
+        - "{{ _unit }}"
+        - "{{ _bind_unit }}"
 
     # With no host driver present the unit's condition fails, so systemd
     # reports the start as successful and leaves the unit inactive. That
@@ -265,6 +340,32 @@
           A host driver that never becomes usable must fail the unit, not
           skip. Got rc={{ _no_gpu.rc }}, stdout={{ _no_gpu.stdout }}
 
+    # A host whose cards are all given whole has no work for this script
+    # either; the bind unit owns those cards.
+    - name: Re-render the script with only a whole GPU declared
+      ansible.builtin.include_role:
+        name: cozystack.installer.nvidia_vgpu_host
+      vars:
+        cozystack_nvidia_vgpu_wait_seconds: 3
+        cozystack_nvidia_vgpu_devices:
+          - address: "0000:42:00.0"
+            vfio: true
+
+    - name: Run the script with only a whole GPU declared
+      ansible.builtin.command:
+        cmd: "{{ _script }}"
+      register: _vfio_only
+      changed_when: false
+      failed_when: false
+
+    - name: Assert a whole GPU is no work for the restore script
+      ansible.builtin.assert:
+        that:
+          - _vfio_only.rc == 0
+          - "'no GPU declared for SR-IOV, MIG or vGPU profiles' in _vfio_only.stdout"
+        fail_msg: >-
+          rc={{ _vfio_only.rc }}, stdout={{ _vfio_only.stdout }}
+
     # An enabled role with nothing declared must not look at the hardware
     # at all. The fake host driver is still in place, so the
     # driver-present precondition would pass; the script has to exit
@@ -286,12 +387,32 @@
       ansible.builtin.assert:
         that:
           - _no_work.rc == 0
-          - "'no GPUs declared' in _no_work.stdout"
+          - "'no GPU declared for SR-IOV, MIG or vGPU profiles' in _no_work.stdout"
           - "'did not enumerate a GPU' not in _no_work.stdout"
         fail_msg: >-
           With no work declared the script must exit zero before any
           precondition, including the driver wait. Got
           rc={{ _no_work.rc }}, stdout={{ _no_work.stdout }}
+
+    - name: Check the bind unit after the last vfio entry went away
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: _after_no_vfio
+      loop:
+        - "{{ _bind_script }}"
+        - "{{ _bind_unit }}"
+        - /etc/systemd/system/multi-user.target.wants/cozystack-nvidia-vfio-bind.service
+
+    # With the role still enabled. A bind unit left behind would keep
+    # taking the card from the nvidia driver at every boot after the
+    # operator stopped asking for it.
+    - name: Assert the bind unit is removed once no GPU is given whole
+      ansible.builtin.assert:
+        that:
+          - _after_no_vfio.results | map(attribute='stat.exists') | select | list | length == 0
+        fail_msg: >-
+          The device list no longer has a vfio entry, but the bind unit,
+          its script or its enablement is still there.
 
     - name: Re-apply the role with the original variables
       ansible.builtin.include_role:
@@ -327,6 +448,8 @@
       loop:
         - "{{ _script }}"
         - "{{ _unit }}"
+        - "{{ _bind_script }}"
+        - "{{ _bind_unit }}"
 
     - name: Assert disabling the role removed what it installed
       ansible.builtin.assert:

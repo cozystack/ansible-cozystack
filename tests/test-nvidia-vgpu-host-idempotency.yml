@@ -21,6 +21,8 @@
           "0000:41:00.5": 1160
       - address: "GPU-12345678-1234-1234-1234-123456789abc"
         sriov: true
+      - address: "0000:42:00.0"
+        vfio: true
 
   tasks:
     - name: Apply the role
