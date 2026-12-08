@@ -29,6 +29,9 @@ DEFAULTS = ROLE + "/defaults/main.yml"
 TASKS = ROLE + "/tasks/main.yml"
 SCRIPT = ROLE + "/templates/cozystack-nvidia-vgpu-restore.sh.j2"
 UNIT = ROLE + "/templates/cozystack-nvidia-vgpu-restore.service.j2"
+BIND_SCRIPT = ROLE + "/templates/cozystack-nvidia-vfio-bind.sh.j2"
+BIND_UNIT = ROLE + "/templates/cozystack-nvidia-vfio-bind.service.j2"
+NORMALISE = ROLE + "/templates/normalise_bdf.sh.j2"
 
 TOGGLE = "cozystack_enable_nvidia_vgpu_host"
 DEVICES = "cozystack_nvidia_vgpu_devices"
@@ -51,11 +54,11 @@ def _load_yaml(relpath):
     return yaml.safe_load(_read(relpath))
 
 
-def _unit_directive(name):
+def _unit_directive(name, unit=UNIT):
     # The unit template still carries Jinja, so it is not ini-parseable;
     # read directive values as text.
     values = []
-    for line in _read(UNIT).splitlines():
+    for line in _read(unit).splitlines():
         line = line.strip()
         if line.startswith(name + "="):
             values.append(line[len(name) + 1:])
@@ -170,10 +173,20 @@ def _address_patterns():
                 continue
             for clause in spec.get("that") or []:
                 if "item.address is match" in clause:
-                    return re.findall(r"match\('([^']+)'\)", clause)
+                    return _match_patterns(clause)
     raise AssertionError(
         "no assert in tasks/main.yml validates item.address"
     )
+
+
+def _match_patterns(clause):
+    # A pattern is written inline or named by a variable in vars/main.yml;
+    # the variable is resolved so the test exercises the regex itself.
+    shared = _load_yaml(ROLE + "/vars/main.yml")
+    patterns = re.findall(r"match\('([^']+)'\)", clause)
+    for name in re.findall(r"match\((_[a-z_]+)\)", clause):
+        patterns.append(shared[name])
+    return patterns
 
 
 def test_role_validates_device_identifiers():
@@ -268,10 +281,11 @@ def test_pci_normalisation_is_defined_once():
                 if "_cozystack_vgpu_bdf_" in line:
                     continue
                 offenders.append("%s: %s" % (name, line.strip()))
+            # The validation asserts included: they reference
+            # _cozystack_vgpu_bdf_valid_re rather than carrying a copy.
             if re.search(r"\[0-9a-f(?:A-F)?\]\{2\}:\[0-9a-f(?:A-F)?\]\{2\}",
                          text, re.IGNORECASE):
-                if "match(" not in text:
-                    offenders.append("%s: hardcoded PCI pattern" % name)
+                offenders.append("%s: hardcoded PCI pattern" % name)
     assert not offenders, (
         "PCI address normalisation must come from vars/main.yml so every "
         "comparison uses one rule. These sites define their own: %s"
@@ -433,7 +447,7 @@ def test_script_exits_before_touching_hardware_when_nothing_is_declared():
     # The driver wait is a hard failure, so an inert configuration must
     # never reach it. Rendering order is what guarantees that.
     text = _read(SCRIPT)
-    no_work = text.find("no GPUs declared")
+    no_work = text.find("no GPU declared for SR-IOV, MIG or vGPU profiles")
     preconditions = text.find("# ---- preconditions ----")
     assert no_work != -1, (
         "the script must log that nothing was declared"
@@ -538,6 +552,241 @@ def test_default_driver_paths_are_the_real_ones():
     )
 
 
+# ---- whole GPUs on vfio-pci, and layout mode ----
+
+
+LAYOUT = "cozystack_nvidia_vgpu_layout"
+VFIO_LIST = "_cozystack_nvidia_vfio_devices"
+
+
+def _enabled_tasks():
+    tasks = _load_yaml(TASKS)
+    return [e for e in tasks if "not " not in _when_text(e)][0]["block"]
+
+
+def _assert_task(fragment):
+    for task in _enabled_tasks():
+        if "ansible.builtin.assert" in task and fragment in task.get("name", ""):
+            return task
+    raise AssertionError("no assert task named like %r" % fragment)
+
+
+def test_layout_mode_is_off_by_default():
+    defaults = _load_yaml(DEFAULTS)
+    assert defaults[LAYOUT] is False, (
+        "%s must default to false: with it on, profiles in the inventory "
+        "are refused, which breaks every existing configuration that "
+        "sets one" % LAYOUT
+    )
+
+
+def test_vfio_entries_take_a_pci_address_and_nothing_else():
+    task = _assert_task("whole-GPU")
+    assert VFIO_LIST in task["loop"], (
+        "the whole-GPU check must run over the vfio entries only"
+    )
+    clauses = task["ansible.builtin.assert"]["that"]
+    patterns = [p for c in clauses for p in _match_patterns(c)]
+    assert patterns, "the whole-GPU check must validate the address"
+    for value in ("0000:42:00.0", "42:00.0"):
+        assert any(re.match(p, value) for p in patterns), value
+    assert not any(
+        re.match(p, "GPU-12345678-1234-1234-1234-123456789abc")
+        for p in patterns
+    ), (
+        "a GPU UUID must be refused for a vfio entry: only the nvidia "
+        "driver can map it to a PCI address, and that driver must never "
+        "own the card"
+    )
+    text = " ".join(clauses)
+    for flag in ("sriov", "mig", "vgpu_profile", "vgpu_profiles"):
+        assert "item.%s is not defined" % flag in text, (
+            "a vfio entry must not also set %s: the card is never on the "
+            "nvidia driver, so no vGPU flag can apply to it" % flag
+        )
+
+
+def test_vfio_is_a_way_for_an_entry_to_ask_for_something():
+    spec = _assert_task("addresses and flags")["ansible.builtin.assert"]
+    text = " ".join(spec["that"])
+    assert "item.vfio is boolean" in text
+    assert "item.vfio | default(false)" in text, (
+        "an entry carrying only vfio: true asks for something and must "
+        "pass the ask-for-something check"
+    )
+
+
+def test_layout_mode_rejects_profiles():
+    task = _assert_task("layout")
+    when = task.get("when")
+    when = when if isinstance(when, str) else " ".join(when or [])
+    assert LAYOUT in when and "bool" in when
+    text = " ".join(task["ansible.builtin.assert"]["that"])
+    assert "item.vgpu_profile is not defined" in text
+    assert "item.vgpu_profiles is not defined" in text
+    for flag in ("sriov", "mig"):
+        assert "item.%s" % flag not in text, (
+            "layout mode takes VF profiles away from the inventory, not "
+            "virtual-function creation or MIG mode"
+        )
+    assert "layout" in task["ansible.builtin.assert"]["fail_msg"]
+
+
+def _sub_block(fragment):
+    for task in _enabled_tasks():
+        if "block" in task and fragment in task.get("when", ""):
+            return yaml.safe_dump(task["block"])
+    raise AssertionError("no nested block gated on %r" % fragment)
+
+
+def test_bind_unit_exists_only_while_a_gpu_is_given_whole():
+    install = _sub_block(VFIO_LIST + " | length > 0")
+    assert "cozystack-nvidia-vfio-bind.service.j2" in install
+    assert "cozystack-nvidia-vfio-bind.sh.j2" in install
+    assert "enabled: true" in install
+    remove = _sub_block(VFIO_LIST + " | length == 0")
+    disabled = yaml.safe_dump(
+        [e for e in _load_yaml(TASKS) if "not " in _when_text(e)][0]["block"]
+    )
+    for body, where in ((remove, "no vfio entry"), (disabled, "role off")):
+        assert "enabled: false" in body, where
+        assert "state: absent" in body, where
+        assert "/etc/systemd/system/cozystack-nvidia-vfio-bind.service" in body, where
+        assert "/usr/local/sbin/cozystack-nvidia-vfio-bind" in body, where
+
+
+def test_bind_unit_runs_before_the_driver_daemons_and_the_kubelet():
+    before = " ".join(_unit_directive("Before", BIND_UNIT)).split()
+    for unit in (
+        "nvidia-vgpu-mgr.service",
+        "nvidia-vgpud.service",
+        "nvidia-persistenced.service",
+        "cozystack-nvidia-vgpu-restore.service",
+        "k3s.service",
+        "k3s-agent.service",
+        "kubelet.service",
+    ):
+        assert unit in before, (
+            "the bind unit must be ordered Before=%s, or that unit can "
+            "hold or advertise the card while it is still on nvidia" % unit
+        )
+    text = _read(BIND_UNIT)
+    assert "Type=oneshot" in text
+    assert "multi-user.target" in " ".join(_unit_directive("WantedBy", BIND_UNIT))
+    for forbidden in ("Requires=", "ConditionPathExists=", "After="):
+        assert forbidden not in text, (
+            "%s on the bind unit: whole-GPU passthrough must not depend on "
+            "the vGPU driver being installed, and a failure must not take "
+            "the kubelet down with it" % forbidden
+        )
+
+
+def _bind_function():
+    text = _read(BIND_SCRIPT)
+    start = text.find("bind_to_vfio() {")
+    assert start != -1, "the bind script must define bind_to_vfio"
+    return text[start:text.find("\n}\n", start)]
+
+
+def test_bind_script_leaves_a_card_already_on_vfio_pci_alone():
+    # Any write before the guard, the override included, is a touch: an
+    # unbind and rebind recreates /dev/vfio/<group> and the KubeVirt
+    # device plugin marks the device unhealthy until it is restarted.
+    body = _bind_function()
+    guard = body.find('if [ "$(current_driver "$device")" = "$VFIO_DRIVER" ]; then')
+    assert guard != -1, "bind_to_vfio must check for vfio-pci first"
+    after_guard = body[guard:body.find("\n  fi", guard)]
+    assert "return 0" in after_guard, "the guard must return early"
+    first_write = min(
+        i for i in (
+            body.find("driver_override"),
+            body.find("sriov_numvfs"),
+            body.find("/unbind"),
+            body.find("$PROBE"),
+        ) if i != -1
+    )
+    assert guard < first_write, (
+        "nothing may be written to a card before checking it is already "
+        "on vfio-pci"
+    )
+
+
+def test_bind_script_steps_run_in_the_order_the_kernel_needs():
+    body = _bind_function()
+    steps = [
+        body.find('> "${device}/driver_override"'),
+        body.find("> \"${device}/sriov_numvfs\""),
+        body.find('> "${device}/driver/unbind"'),
+        body.find('> "$PROBE"'),
+    ]
+    assert -1 not in steps, "missing a bind step: %r" % steps
+    assert steps == sorted(steps), (
+        "override first, so the late nvidia module cannot take the card "
+        "back; virtual functions before unbinding their parent; probe "
+        "last. Offsets: %r" % steps
+    )
+    assert "FAILED=1" in body[steps[3]:], (
+        "a card not on vfio-pci after probing must count as failed: the "
+        "kernel accepts the probe write even when no driver matched"
+    )
+
+
+def test_bind_script_decides_the_unbind_on_a_read_after_the_override():
+    # A read taken before the override can be stale: the late nvidia
+    # module may take an unbound card before the override lands, and an
+    # unbind decided on "no driver" then skips it, leaving the card on
+    # nvidia until the next boot. Not shown in the fake-kernel play: no
+    # step of the script runs between that read and the override write,
+    # so there is nothing to hook the late module onto.
+    body = _bind_function()
+    override = body.find('> "${device}/driver_override"')
+    unbind = body.find('if [ -n "$driver" ]; then')
+    assert override != -1 and unbind != -1
+    assigns = [m.start() for m in re.finditer(r'\bdriver="\$\(current_driver ', body)]
+    assert assigns and all(override < i < unbind for i in assigns), (
+        "the driver the unbind decision uses must be read after "
+        "driver_override is written, and only there. Assignments at %r, "
+        "override at %d, unbind at %d" % (assigns, override, unbind)
+    )
+
+
+def test_bind_script_loads_vfio_pci_before_binding():
+    text = _read(BIND_SCRIPT)
+    load = text.find('modprobe "$VFIO_DRIVER"')
+    calls = text.find("\nbind_to_vfio {{")
+    assert load != -1, (
+        "drivers_probe loads no module, so without modprobe the card is "
+        "unbound and left on no driver at all"
+    )
+    assert calls != -1 and load < calls
+
+
+def test_bind_script_follows_the_configurable_pci_root():
+    # The stages playbook runs this script for real against a fake tree;
+    # one hardcoded sysfs path and that test writes to the runner's PCI
+    # bus instead.
+    text = _read(BIND_SCRIPT)
+    assert "{{ cozystack_nvidia_vgpu_pci_root | quote }}" in text
+    code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    assert not [line for line in code if "/sys/" in line], (
+        "every sysfs path in the bind script must come from the PCI root"
+    )
+
+
+def test_both_scripts_share_one_pci_normaliser():
+    # Two copies of normalise_bdf would be the same drift the vars file
+    # warns about, between the script that binds a card and the one that
+    # slices it.
+    templates = os.path.join(REPO_ROOT, ROLE, "templates")
+    defining = [
+        name for name in os.listdir(templates)
+        if "normalise_bdf() {" in _read(os.path.join(ROLE, "templates", name))
+    ]
+    assert defining == [os.path.basename(NORMALISE)], defining
+    for script in (SCRIPT, BIND_SCRIPT):
+        assert "{% include 'normalise_bdf.sh.j2' %}" in _read(script), script
+
+
 # ---- documentation drift guards ----
 
 
@@ -588,3 +837,23 @@ def test_changelog_documents_the_role():
     assert "nvidia_vgpu_host" in sections[1], (
         "the Unreleased section must document the new role"
     )
+
+
+def test_readme_documents_whole_gpus_and_layout_mode():
+    section = _readme_section(README_HEADING)
+    for needle in ("vfio: true", "cozystack-nvidia-vfio-bind", LAYOUT,
+                   "left completely alone"):
+        assert needle in section, (
+            "the role's README section must document %r: the vfio flag, "
+            "its unit, layout mode, and that a card already on vfio-pci "
+            "is not rebound" % needle
+        )
+    assert "rejected rather than skipped" in section, (
+        "the README must say layout mode rejects profiles rather than "
+        "skipping them"
+    )
+
+
+def test_changelog_documents_whole_gpus_and_layout_mode():
+    unreleased = _read("CHANGELOG.rst").split("Unreleased", 1)[1]
+    assert "vfio" in unreleased and LAYOUT in unreleased

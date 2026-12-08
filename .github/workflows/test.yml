@@ -346,6 +346,49 @@ jobs:
           set -e
           echo "OK: zero profile ids and entries that ask for nothing are rejected"
 
+      # A whole GPU belongs to vfio-pci, and only the nvidia driver maps a
+      # UUID to a PCI address, so a UUID cannot be resolved for it and no
+      # vGPU flag can apply.
+      # Under layout mode the cluster owns VF profiles, so a profile in
+      # the inventory would be a second source of truth. Each case must
+      # be refused by its own check, not by whichever one fires first.
+      - name: Test that invalid whole-GPU and layout-mode entries are rejected
+        run: |
+          set +e
+          layout='"cozystack_nvidia_vgpu_layout":true,'
+          while IFS='|' read -r expected v; do
+            output="$(sudo env "PATH=$PATH" "HOME=$HOME" ansible-playbook \
+              tests/test-nvidia-vgpu-host-idempotency.yml --extra-vars "$v" 2>&1)"
+            status=$?
+            if [ "$status" -eq 0 ]; then
+              echo "ERROR: accepted $v"
+              exit 1
+            fi
+            if ! grep -q "$expected" <<< "$output"; then
+              echo "ERROR: rejected for the wrong reason: $v"
+              echo "$output" | tail -20
+              exit 1
+            fi
+          done <<EOF
+          Invalid whole-GPU entry|{"cozystack_nvidia_vgpu_devices":[{"address":"GPU-12345678-1234-1234-1234-123456789abc","vfio":true}]}
+          Invalid whole-GPU entry|{"cozystack_nvidia_vgpu_devices":[{"address":"0000:42:00.0","vfio":true,"sriov":true}]}
+          Invalid whole-GPU entry|{"cozystack_nvidia_vgpu_devices":[{"address":"0000:42:00.0","vfio":true,"mig":false}]}
+          Invalid whole-GPU entry|{"cozystack_nvidia_vgpu_devices":[{"address":"0000:42:00.0","vfio":true,"vgpu_profile":1155}]}
+          Invalid whole-GPU entry|{"cozystack_nvidia_vgpu_devices":[{"address":"0000:42:00.0","vfio":true,"vgpu_profiles":{"0000:42:00.4":1155}}]}
+          Invalid entry in|{"cozystack_nvidia_vgpu_devices":[{"address":"0000:42:00.0","vfio":"yes"}]}
+          from the cluster's GPU layout|{${layout}"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","sriov":true,"vgpu_profile":1155}]}
+          from the cluster's GPU layout|{${layout}"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","vgpu_profiles":{"0000:41:00.4":1155}}]}
+          EOF
+          set -e
+          echo "OK: invalid whole-GPU and layout-mode entries are rejected"
+
+      # Layout mode takes profiles away, not virtual functions or MIG.
+      - name: Test that layout mode still accepts sriov and mig
+        run: >-
+          sudo env "PATH=$PATH" "HOME=$HOME" ansible-playbook
+          tests/test-nvidia-vgpu-host-idempotency.yml
+          --extra-vars '{"cozystack_nvidia_vgpu_layout":true,"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","sriov":true,"mig":true}]}'
+
       - name: Apply the role on its own
         run: >-
           sudo env "PATH=$PATH" "HOME=$HOME" ansible-playbook

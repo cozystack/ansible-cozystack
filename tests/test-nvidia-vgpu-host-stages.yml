@@ -761,6 +761,269 @@
           nothing the unit does at boot needs one.
           calls={{ _smi_argv.content | b64decode }}
 
+    # ---- whole GPUs handed to vfio-pci ----
+    #
+    # Two cards: one on the nvidia driver with virtual functions, which
+    # the bind script has to move, and one already on vfio-pci, which it
+    # must not touch at all. drivers_probe and the drivers sit beside the
+    # fake PCI root, where the script derives them from.
+    - name: Create the fake drivers and whole-GPU cards
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "{{ _tmp }}/drivers/nvidia"
+        - "{{ _tmp }}/drivers/vfio-pci"
+        - "{{ _pci }}/0000:81:00.0"
+        - "{{ _pci }}/0000:82:00.0"
+
+    - name: Give the whole-GPU cards their sysfs attributes
+      ansible.builtin.copy:
+        dest: "{{ item.path }}"
+        content: "{{ item.content }}"
+        mode: "0644"
+      loop:
+        - {path: "{{ _pci }}/0000:81:00.0/driver_override", content: "(null)\n"}
+        - {path: "{{ _pci }}/0000:81:00.0/sriov_numvfs", content: "2\n"}
+        - {path: "{{ _pci }}/0000:82:00.0/driver_override", content: "(null)\n"}
+        - {path: "{{ _tmp }}/drivers/nvidia/unbind", content: ""}
+        - {path: "{{ _tmp }}/drivers/vfio-pci/unbind", content: ""}
+        - {path: "{{ _tmp }}/drivers_probe", content: ""}
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Bind the whole-GPU cards to their starting drivers
+      ansible.builtin.file:
+        src: "{{ _tmp }}/drivers/{{ item.driver }}"
+        dest: "{{ _pci }}/{{ item.bdf }}/driver"
+        state: link
+      loop:
+        - {bdf: "0000:81:00.0", driver: nvidia}
+        - {bdf: "0000:82:00.0", driver: vfio-pci}
+
+    - name: Install a fake modprobe
+      ansible.builtin.copy:
+        dest: "{{ _bin }}/modprobe"
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          echo "$*" >> "{{ _tmp }}/modprobe.argv"
+
+    # Stands in for the kernel, which a plain file cannot: a probe binds
+    # vfio-pci only to a card that was unbound from its driver first and
+    # whose driver_override names vfio-pci. A script that skips either
+    # step leaves the card on nvidia and fails its own bind check.
+    - name: Arm a fake kernel that answers drivers_probe
+      ansible.builtin.shell: |
+        for _ in $(seq 1 150); do
+          bdf="$(cat "{{ _tmp }}/drivers_probe")"
+          if [ -n "$bdf" ] \
+            && [ "$(cat "{{ _tmp }}/drivers/nvidia/unbind")" = "$bdf" ] \
+            && [ "$(cat "{{ _pci }}/$bdf/driver_override")" = vfio-pci ]; then
+            ln -sfn "{{ _tmp }}/drivers/vfio-pci" "{{ _pci }}/$bdf/driver"
+            exit 0
+          fi
+          sleep 0.2
+        done
+      async: 60
+      poll: 0
+      changed_when: false
+
+    # The absent card comes first, so the two after it also show that a
+    # failed card does not end the run.
+    - name: Render the bind script for the whole-GPU cards
+      ansible.builtin.include_role:
+        name: cozystack.installer.nvidia_vgpu_host
+      vars:
+        cozystack_nvidia_vgpu_devices:
+          - address: "0000:99:00.0"
+            vfio: true
+          - address: "0000:81:00.0"
+            vfio: true
+          - address: "82:00.0"
+            vfio: true
+
+    - name: Run the bind script
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/cozystack-nvidia-vfio-bind
+      environment:
+        PATH: "{{ _bin }}:{{ ansible_env.PATH }}"
+      register: _bind
+      changed_when: false
+      failed_when: false
+
+    - name: Read back what the bind script did
+      ansible.builtin.command:
+        cmd: "cat {{ item }}"
+      register: _bind_state
+      changed_when: false
+      loop:
+        - "{{ _pci }}/0000:81:00.0/driver_override"
+        - "{{ _pci }}/0000:81:00.0/sriov_numvfs"
+        - "{{ _tmp }}/drivers/nvidia/unbind"
+        - "{{ _pci }}/0000:82:00.0/driver_override"
+        - "{{ _tmp }}/drivers/vfio-pci/unbind"
+        - "{{ _tmp }}/modprobe.argv"
+
+    - name: Assert the nvidia card was moved and the vfio-pci card left alone
+      ansible.builtin.assert:
+        that:
+          # The absent card is declared work that did not happen.
+          - _bind.rc == 1
+          - "'0000:99:00.0 is not present on this host' in _bind.stdout"
+          - _bind_state.results[0].stdout == 'vfio-pci'
+          - _bind_state.results[1].stdout == '0'
+          - _bind_state.results[2].stdout == '0000:81:00.0'
+          - "'0000:81:00.0: bound to vfio-pci, previously nvidia' in _bind.stdout"
+          # Not even its override: an unbind and rebind recreates
+          # /dev/vfio/<group> and the device plugin marks it unhealthy.
+          - _bind_state.results[3].stdout == '(null)'
+          - _bind_state.results[4].stdout == ''
+          - "'82:00.0 is already bound to vfio-pci; left alone' in _bind.stdout"
+          - _bind_state.results[5].stdout == 'vfio-pci'
+        fail_msg: >-
+          rc={{ _bind.rc }},
+          state={{ _bind_state.results | map(attribute='stdout') | list }},
+          stdout={{ _bind.stdout }}
+
+    - name: Render the bind script for the present cards only
+      ansible.builtin.include_role:
+        name: cozystack.installer.nvidia_vgpu_host
+      vars:
+        cozystack_nvidia_vgpu_devices:
+          - address: "0000:81:00.0"
+            vfio: true
+          - address: "82:00.0"
+            vfio: true
+
+    - name: Run the bind script again
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/cozystack-nvidia-vfio-bind
+      environment:
+        PATH: "{{ _bin }}:{{ ansible_env.PATH }}"
+      register: _bind_again
+      changed_when: false
+      failed_when: false
+
+    - name: Read back whether the second run unbound anything
+      ansible.builtin.command:
+        cmd: "cat {{ _tmp }}/drivers/vfio-pci/unbind"
+      register: _bind_again_unbind
+      changed_when: false
+
+    # What every boot after the first looks like when the cards are
+    # already on vfio-pci, for example through vfio-pci.ids.
+    - name: Assert the second run is a no-op that succeeds
+      ansible.builtin.assert:
+        that:
+          - _bind_again.rc == 0
+          - "'0000:81:00.0 is already bound to vfio-pci; left alone' in _bind_again.stdout"
+          - "'82:00.0 is already bound to vfio-pci; left alone' in _bind_again.stdout"
+          - _bind_again_unbind.stdout == ''
+        fail_msg: >-
+          rc={{ _bind_again.rc }}, stdout={{ _bind_again.stdout }},
+          vfio-pci unbind={{ _bind_again_unbind.stdout }}
+
+    # A third card on nvidia, and no fake kernel armed this time, so the
+    # probe binds nothing. That is what a host with the IOMMU off looks
+    # like, and the kernel still accepts the probe write.
+    - name: Create a card the kernel will not bind
+      ansible.builtin.file:
+        path: "{{ _pci }}/0000:83:00.0"
+        state: directory
+        mode: "0755"
+
+    - name: Give the unbindable card its override
+      ansible.builtin.copy:
+        dest: "{{ _pci }}/0000:83:00.0/driver_override"
+        content: "(null)\n"
+        mode: "0644"
+
+    - name: Put the unbindable card on nvidia
+      ansible.builtin.file:
+        src: "{{ _tmp }}/drivers/nvidia"
+        dest: "{{ _pci }}/0000:83:00.0/driver"
+        state: link
+
+    - name: Render the bind script for the unbindable card
+      ansible.builtin.include_role:
+        name: cozystack.installer.nvidia_vgpu_host
+      vars:
+        cozystack_nvidia_vgpu_devices:
+          - address: "0000:83:00.0"
+            vfio: true
+
+    - name: Run the bind script against a card the probe does not bind
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/cozystack-nvidia-vfio-bind
+      environment:
+        PATH: "{{ _bin }}:{{ ansible_env.PATH }}"
+      register: _unbound
+      changed_when: false
+      failed_when: false
+
+    - name: Assert a card left unbound after the probe fails the unit
+      ansible.builtin.assert:
+        that:
+          - _unbound.rc == 1
+          - "'0000:83:00.0: not bound to vfio-pci after probing' in _unbound.stdout"
+        fail_msg: >-
+          A probe the kernel accepted but that bound nothing is declared
+          work that did not happen. rc={{ _unbound.rc }},
+          stdout={{ _unbound.stdout }}
+
+    # Without vfio-pci loaded, an override would point every card at a
+    # driver the kernel does not have, so the run must stop before the
+    # first card is touched.
+    - name: Reset the unbindable card's override
+      ansible.builtin.copy:
+        dest: "{{ _pci }}/0000:83:00.0/driver_override"
+        content: "(null)\n"
+        mode: "0644"
+
+    - name: Install a fake modprobe that fails
+      ansible.builtin.copy:
+        dest: "{{ _bin }}/modprobe"
+        mode: "0755"
+        content: |
+          #!/bin/bash
+          echo "modprobe: FATAL: Module $1 not found" >&2
+          exit 1
+
+    - name: Render the bind script for the card on nvidia
+      ansible.builtin.include_role:
+        name: cozystack.installer.nvidia_vgpu_host
+      vars:
+        cozystack_nvidia_vgpu_devices:
+          - address: "0000:83:00.0"
+            vfio: true
+
+    - name: Run the bind script with no vfio-pci module
+      ansible.builtin.command:
+        cmd: /usr/local/sbin/cozystack-nvidia-vfio-bind
+      environment:
+        PATH: "{{ _bin }}:{{ ansible_env.PATH }}"
+      register: _no_module
+      changed_when: false
+      failed_when: false
+
+    - name: Read back the card's override
+      ansible.builtin.command:
+        cmd: "cat {{ _pci }}/0000:83:00.0/driver_override"
+      register: _no_module_override
+      changed_when: false
+
+    - name: Assert a missing vfio-pci module stops the run before any card
+      ansible.builtin.assert:
+        that:
+          - _no_module.rc == 1
+          - "'loading vfio-pci failed' in _no_module.stdout"
+          - _no_module_override.stdout == '(null)'
+        fail_msg: >-
+          rc={{ _no_module.rc }}, stdout={{ _no_module.stdout }},
+          override={{ _no_module_override.stdout }}
+
     - name: Remove the temporary tree
       ansible.builtin.file:
         path: "{{ _tmp }}"

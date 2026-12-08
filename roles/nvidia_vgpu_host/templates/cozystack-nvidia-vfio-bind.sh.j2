@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Rendered by the nvidia_vgpu_host role. Edit the role, not this file.
+#
+# Hands the GPUs declared with `vfio: true` to vfio-pci at every boot, so
+# they can be passed through whole. Runs before the vGPU host driver's
+# daemons, the restore unit and the kubelet, so none of them ever sees
+# these cards on the nvidia driver.
+#
+# A udev rule setting driver_override is not used: it only works if it
+# runs before the nvidia module claims the card, while unbinding and
+# probing here works whichever came first. driverctl is not used either, because the
+# build Ubuntu 26.04 ships does not work (LP: #2158463, #2158692). So the
+# binding is done here, explicitly.
+
+set -euo pipefail
+
+readonly PCI_ROOT={{ cozystack_nvidia_vgpu_pci_root | quote }}
+# drivers_probe sits beside devices/ in sysfs. Derived rather than
+# configured, so a fake device tree in tests carries both together.
+PROBE="$(dirname "$PCI_ROOT")/drivers_probe"
+readonly PROBE
+readonly VFIO_DRIVER=vfio-pci
+
+# A write to drivers_probe probes the device synchronously, whatever the
+# driver's async preference, so this normally passes on the first check.
+# Bounded: a card that is not bound by then is not going to be.
+readonly BIND_CHECKS=5
+
+# Same contract as the restore script: set when declared work could not
+# be done, including a declared card that is not on this host, and
+# carried to the exit status so every card is still attempted.
+declare -i FAILED=0
+
+log() {
+  printf 'cozystack-nvidia-vfio-bind: %s\n' "$*" || true
+}
+
+{% include 'normalise_bdf.sh.j2' %}
+
+
+current_driver() {
+  if [ -L "$1/driver" ]; then
+    basename "$(readlink "$1/driver")"
+  fi
+}
+
+bind_to_vfio() {
+  local declared="$1" bdf device driver numvfs
+  bdf="$(normalise_bdf "$declared")"
+  device="${PCI_ROOT}/${bdf}"
+  if [ ! -e "$device" ]; then
+    log "${declared} is not present on this host, so it was not bound to ${VFIO_DRIVER}"
+    FAILED=1
+    return 0
+  fi
+  # Left completely alone, override included. An unbind and rebind
+  # recreates /dev/vfio/<group>, and the KubeVirt device plugin then marks
+  # the device unhealthy until the plugin itself is restarted.
+  if [ "$(current_driver "$device")" = "$VFIO_DRIVER" ]; then
+    log "${declared} is already bound to ${VFIO_DRIVER}; left alone"
+    return 0
+  fi
+  # First, so that whichever driver probes the card next, the late nvidia
+  # module included, the only one allowed to take it is vfio-pci.
+  if ! ( printf '%s' "$VFIO_DRIVER" > "${device}/driver_override" ) 2>/dev/null; then
+    log "${declared}: could not write driver_override, so it was not bound to ${VFIO_DRIVER}"
+    FAILED=1
+    return 0
+  fi
+  # Read only now. A card with no driver before the override can still
+  # be taken by the late nvidia module before the override lands, and
+  # deciding the unbind on the earlier read would then leave it there
+  # until the next boot. From here on no other driver can claim it.
+  driver="$(current_driver "$device")"
+  if [ "$driver" = "$VFIO_DRIVER" ]; then
+    log "${declared}: bound to ${VFIO_DRIVER} once its override was set"
+    return 0
+  fi
+  # Through sysfs rather than sriov-manage. The restore script uses
+  # sriov-manage because NVIDIA documents it as the way to create virtual
+  # functions; removing them is the owning driver's sriov_configure either
+  # way, and this unit runs before the vGPU daemons and must not depend
+  # on the host driver's tooling. Normally there is nothing to remove:
+  # virtual functions do not survive a reboot.
+  numvfs="$(cat "${device}/sriov_numvfs" 2>/dev/null || printf '0')"
+  if [ "${numvfs:-0}" != "0" ]; then
+    if ! ( printf '0' > "${device}/sriov_numvfs" ) 2>/dev/null; then
+      log "${declared}: could not remove its ${numvfs} virtual functions, so it was not unbound from ${driver:-its driver}"
+      FAILED=1
+      return 0
+    fi
+    log "${declared}: removed ${numvfs} virtual functions"
+  fi
+  if [ -n "$driver" ]; then
+    if ! ( printf '%s' "$bdf" > "${device}/driver/unbind" ) 2>/dev/null; then
+      log "${declared}: could not unbind it from ${driver}, so it was not bound to ${VFIO_DRIVER}"
+      FAILED=1
+      return 0
+    fi
+  fi
+  # The write's own status is not the verdict: the kernel reports success
+  # when no driver matched at all. Whether the card ended up on vfio-pci
+  # is checked below instead.
+  ( printf '%s' "$bdf" > "$PROBE" ) 2>/dev/null || true
+  local attempt
+  for attempt in $(seq 1 "$BIND_CHECKS"); do
+    if [ "$(current_driver "$device")" = "$VFIO_DRIVER" ]; then
+      log "${declared}: bound to ${VFIO_DRIVER}, previously ${driver:-unbound}"
+      return 0
+    fi
+    if [ "$attempt" -lt "$BIND_CHECKS" ]; then
+      sleep 1
+    fi
+  done
+  log "${declared}: not bound to ${VFIO_DRIVER} after probing; observed driver: '$(current_driver "$device")'. vfio-pci refuses a device with no IOMMU group, so check the IOMMU is enabled"
+  FAILED=1
+  return 0
+}
+
+# Probing does not load a module, so without this driver_override names a
+# driver the kernel does not have and the card ends up on nothing. Fatal
+# for the run, because every declared card needs it.
+if ! output="$(modprobe "$VFIO_DRIVER" 2>&1)"; then
+  log "loading ${VFIO_DRIVER} failed, so no GPU was bound to it; modprobe said: ${output}"
+  exit 1
+fi
+
+{% for device in _cozystack_nvidia_vfio_devices %}
+bind_to_vfio {{ device.address | quote }}
+{% endfor %}
+
+exit "$FAILED"
