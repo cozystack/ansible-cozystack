@@ -102,25 +102,9 @@ trim() {
   printf '%s' "${value%"${value##*[![:space:]]}"}" || true
 }
 
-# Rewrites any spelling of a PCI address to the four-digit-domain form
-# sysfs uses, so operator-written addresses, nvidia-smi's eight-digit
-# output and sysfs names compare equal. The domain is canonicalised, not
-# discarded: on a host with more than one PCI segment, 0000:41:00.0 and
-# 0001:41:00.0 are different cards, and collapsing them would let the
-# script act on hardware nobody declared. A GPU UUID has no domain and
-# is only lowercased.
-normalise_bdf() {
-  local value="${1,,}"
-  if [[ "$value" =~ ^([0-9a-f]+):([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$ ]]; then
-    printf '%04x:%s' "$((16#${BASH_REMATCH[1]}))" "${BASH_REMATCH[2]}" || true
-    return 0
-  fi
-  if [[ "$value" =~ ^[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$ ]]; then
-    printf '0000:%s' "$value" || true
-    return 0
-  fi
-  printf '%s' "$value" || true
-}
+{# Shared with the vfio-pci bind script, so both read an address the same way. #}
+{% include 'normalise_bdf.sh.j2' %}
+
 
 # Re-keyed through normalise_bdf so the rendered keys and the runtime
 # lookups go through one normaliser rather than two that can drift
@@ -224,12 +208,13 @@ refuse_unless_sriov() {
 }
 
 {% if not (mig_devices or sriov_devices or profile_all) %}
-# Nothing was declared, so there is no work and no reason to look at the
-# hardware at all. Rendered before the preconditions on purpose: the
-# driver wait below is a hard failure, and an inert configuration must
-# never reach it. Validation requires every entry to ask for something,
-# so this branch is reached through an empty device list.
-log "no GPUs declared in cozystack_nvidia_vgpu_devices; nothing to restore"
+# Nothing this script restores was declared, so there is no work and no
+# reason to look at the hardware at all. Rendered before the
+# preconditions on purpose: the driver wait below is a hard failure, and
+# an inert configuration must never reach it. Reached through an empty
+# device list, or one whose entries are all `vfio`, which the bind unit
+# handles.
+log "no GPU declared for SR-IOV, MIG or vGPU profiles; nothing to restore"
 exit 0
 {% endif %}
 
