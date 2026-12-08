@@ -5,6 +5,8 @@ cozystack.installer Release Notes
 Unreleased
 ==========
 
+- ``nvidia_vgpu_host``: a ``cozystack_nvidia_vgpu_devices`` entry with ``vfio: true`` gives that GPU whole to VMs. A separate unit, ``cozystack-nvidia-vfio-bind.service``, installed only while such an entry exists, binds the card to ``vfio-pci`` at every boot before the vGPU daemons, the restore unit and the kubelet start, and leaves a card already on ``vfio-pci`` untouched. An older role version does not know this unit, so after a downgrade remove it by hand with ``systemctl disable --now cozystack-nvidia-vfio-bind.service`` and by deleting its unit file. A ``vfio`` entry takes a PCI address only and no other flag. New variable ``cozystack_nvidia_vgpu_layout`` (default ``false``) hands vGPU profiles on the host to the cluster's GPU host layer; with it set, ``vgpu_profile`` and ``vgpu_profiles`` are rejected.
+
 - Add opt-in platform OIDC and a separate parent k3s post-install playbook. After Keycloak discovery and signing keys are reachable from every server, the playbook writes a persistent additive drop-in and restarts changed servers one at a time. The generic role does not change host API authentication. Disabling the option leaves an existing API drop-in unmanaged. Until the next release, the OIDC workflow requires the collection from main or the current source checkout; the example pipelines keep their release pins.
 
 - The role docs list the minimal platform variants for

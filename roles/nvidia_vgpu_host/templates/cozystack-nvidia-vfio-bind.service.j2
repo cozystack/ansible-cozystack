@@ -1,0 +1,22 @@
+[Unit]
+Description=Bind whole NVIDIA GPUs to vfio-pci for passthrough
+Documentation=https://github.com/cozystack/ansible-cozystack
+
+# The vGPU daemons and nvidia-persistenced hold the cards open once they
+# start, the restore unit's nvidia-smi calls open every GPU still on the
+# nvidia driver, and the kubelet's device plugins must find each card
+# already on vfio-pci rather than see it move. Before= naming a unit
+# that is not installed is a no-op, so one list covers k3s servers, k3s
+# agents and kubeadm nodes alike.
+Before=nvidia-vgpu-mgr.service nvidia-vgpud.service nvidia-persistenced.service cozystack-nvidia-vgpu-restore.service k3s.service k3s-agent.service kubelet.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/cozystack-nvidia-vfio-bind
+# A oneshot has no start timeout by default, and the kubelet waits on
+# this one, so a hung unbind would hold the node out of the cluster.
+TimeoutStartSec={{ 30 + (_cozystack_nvidia_vfio_devices | length) * 30 }}
+
+[Install]
+WantedBy=multi-user.target

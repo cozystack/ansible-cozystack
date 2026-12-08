@@ -28,10 +28,25 @@ cozystack_enable_nvidia_vgpu_host: false
 #         "0000:41:00.5": 1160
 #
 # Setting both forms on one card needs driver and GPU support for
-# heterogeneous types on a single device. Every entry must ask for
-# something: sriov or mig set to true, a vgpu_profile, or a non-empty
-# vgpu_profiles. An address on its own is rejected rather than ignored.
+# heterogeneous types on a single device.
+#
+# A card given whole to VMs, bound to vfio-pci at every boot by its own
+# unit, ahead of the vGPU daemons and the kubelet:
+#
+#   cozystack_nvidia_vgpu_devices:
+#     - address: "0000:42:00.0"     # PCI address only, never a UUID
+#       vfio: true
+#
+# Every entry must ask for something: sriov, mig or vfio set to true, a
+# vgpu_profile, or a non-empty vgpu_profiles. An address on its own is
+# rejected rather than ignored. A vfio entry asks for nothing else.
 cozystack_nvidia_vgpu_devices: []
+
+# The cluster's GPU host layer owns the vGPU profiles of virtual
+# functions on this host. Profiles in cozystack_nvidia_vgpu_devices are
+# then rejected rather than skipped, so there is never a second source of
+# truth for them; sriov and mig are unaffected.
+cozystack_nvidia_vgpu_layout: false
 
 # How long the unit waits for nvidia-smi to enumerate GPUs before it
 # gives up. The driver's own units may still be starting at that point,

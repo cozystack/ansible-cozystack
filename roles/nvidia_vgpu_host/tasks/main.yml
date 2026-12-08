@@ -17,14 +17,16 @@
           - item.address is defined
           - item.address is string
           - >-
-            item.address is match('^(([0-9a-fA-F]{4}|[0-9a-fA-F]{8}):)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$')
+            item.address is match(_cozystack_vgpu_bdf_valid_re)
             or item.address is match('^GPU-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
           - (item.sriov is not defined) or (item.sriov is boolean)
           - (item.mig is not defined) or (item.mig is boolean)
           - (item.vgpu_profile is not defined) or (item.vgpu_profile is integer and item.vgpu_profile > 0)
           - (item.vgpu_profiles is not defined) or (item.vgpu_profiles is mapping)
+          - (item.vfio is not defined) or (item.vfio is boolean)
           - >-
             (item.sriov | default(false)) or (item.mig | default(false))
+            or (item.vfio | default(false))
             or (item.vgpu_profile is defined)
             or ((item.vgpu_profiles | default({})) | length > 0)
         fail_msg: >-
@@ -33,15 +35,58 @@
           Each entry needs an `address` that is either a PCI address
           (0000:41:00.0, with an optional 4- or 8-digit domain) or a GPU
           UUID (GPU-<uuid>); a bare GPU index is rejected because
-          indices are not stable across re-enumeration. `sriov` and
-          `mig` must be booleans and `vgpu_profiles` a mapping of VF
+          indices are not stable across re-enumeration. `sriov`, `mig`
+          and `vfio` must be booleans and `vgpu_profiles` a mapping of VF
           address to profile id, whose values are positive: 0 is not a
           profile id. An entry must also ask for something, so set
-          `sriov` or `mig` to true, give a `vgpu_profile`, or give a
-          non-empty `vgpu_profiles`, or leave the card out.
+          `sriov`, `mig` or `vfio` to true, give a `vgpu_profile`, or
+          give a non-empty `vgpu_profiles`, or leave the card out.
       loop: "{{ cozystack_nvidia_vgpu_devices }}"
       loop_control:
         label: "{{ item.address | default('<no address>') }}"
+
+    # A card given whole belongs to vfio-pci, so nothing that needs the
+    # nvidia driver can apply to it, and that driver is also the only
+    # thing that could map a GPU UUID to a PCI address. Any other flag
+    # beside vfio is rejected even when false: it reads as intent for a
+    # card that will never be on the nvidia driver.
+    - name: Validate whole-GPU vfio-pci entries
+      ansible.builtin.assert:
+        that:
+          - >-
+            item.address is match(_cozystack_vgpu_bdf_valid_re)
+          - item.sriov is not defined
+          - item.mig is not defined
+          - item.vgpu_profile is not defined
+          - item.vgpu_profiles is not defined
+        fail_msg: >-
+          Invalid whole-GPU entry in cozystack_nvidia_vgpu_devices:
+          {{ item | to_json }}. An entry with `vfio: true` gives the card
+          to vfio-pci, and only the nvidia driver maps a GPU UUID to a
+          PCI address, so its `address` must be a PCI address, and it
+          must not also set `sriov`, `mig`, `vgpu_profile` or
+          `vgpu_profiles`.
+      loop: "{{ _cozystack_nvidia_vfio_devices }}"
+      loop_control:
+        label: "{{ item.address }}"
+
+    # Rejected rather than skipped: skipping would leave a profile in the
+    # inventory that looks applied while the cluster's layout writes a
+    # different one, and two sources of truth for one VF.
+    - name: Reject vGPU profiles when the cluster layout owns them
+      ansible.builtin.assert:
+        that:
+          - item.vgpu_profile is not defined
+          - item.vgpu_profiles is not defined
+        fail_msg: >-
+          cozystack_nvidia_vgpu_layout is true, so vGPU profiles on this
+          host come from the cluster's GPU layout, and the node agent is
+          their only writer. Remove `vgpu_profile` and `vgpu_profiles`
+          from {{ item.address }}; `sriov` and `mig` still apply.
+      loop: "{{ cozystack_nvidia_vgpu_devices }}"
+      loop_control:
+        label: "{{ item.address }}"
+      when: cozystack_nvidia_vgpu_layout | bool
 
     # 0000:41:00.5 and 41:00.5 name the same function, so two spellings
     # of one VF collapse to a single key when the script re-keys its
@@ -99,7 +144,7 @@
       ansible.builtin.assert:
         that:
           - >-
-            item.key is match('^(([0-9a-fA-F]{4}|[0-9a-fA-F]{8}):)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$')
+            item.key is match(_cozystack_vgpu_bdf_valid_re)
           - item.value is integer and item.value > 0
         fail_msg: >-
           Invalid per-VF vGPU profile assignment {{ item.key | to_json }}:
@@ -129,7 +174,7 @@
         owner: root
         group: root
         mode: "0644"
-      notify: Reload systemd for the vGPU host restore unit
+      notify: Reload systemd for the vGPU host units
 
     # Enabled, not started. Creating virtual functions or enabling MIG
     # mode changes hardware state that running VMs depend on, so the
@@ -142,29 +187,90 @@
         name: cozystack-nvidia-vgpu-restore.service
         enabled: true
 
+    # Only where a card is given whole. Enabled, not started, for the
+    # same reason as the restore unit: unbinding a card from the nvidia
+    # driver on a live host takes it away from whatever runs on it.
+    - name: Install the vfio-pci bind unit for whole GPUs
+      when: _cozystack_nvidia_vfio_devices | length > 0
+      block:
+        - name: Install the vfio-pci bind script
+          ansible.builtin.template:
+            src: cozystack-nvidia-vfio-bind.sh.j2
+            dest: /usr/local/sbin/cozystack-nvidia-vfio-bind
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Install the vfio-pci bind unit
+          ansible.builtin.template:
+            src: cozystack-nvidia-vfio-bind.service.j2
+            dest: /etc/systemd/system/cozystack-nvidia-vfio-bind.service
+            owner: root
+            group: root
+            mode: "0644"
+          notify: Reload systemd for the vGPU host units
+
+        - name: Enable the vfio-pci bind unit for the next boot
+          ansible.builtin.systemd:
+            name: cozystack-nvidia-vfio-bind.service
+            enabled: true
+
+    # The last vfio entry going away has to undo the unit too, or the
+    # card keeps being taken from the nvidia driver at every boot.
+    - name: Remove the vfio-pci bind unit when no GPU is given whole
+      when: _cozystack_nvidia_vfio_devices | length == 0
+      block:
+        - name: Check whether the vfio-pci bind unit is installed
+          ansible.builtin.stat:
+            path: /etc/systemd/system/cozystack-nvidia-vfio-bind.service
+          register: _cozystack_vfio_unit
+
+        - name: Disable the vfio-pci bind unit
+          ansible.builtin.systemd:
+            name: cozystack-nvidia-vfio-bind.service
+            enabled: false
+          when: _cozystack_vfio_unit.stat.exists
+
+        - name: Remove the vfio-pci bind unit and script
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/systemd/system/cozystack-nvidia-vfio-bind.service
+            - /usr/local/sbin/cozystack-nvidia-vfio-bind
+          notify: Reload systemd for the vGPU host units
+
 # Turning the toggle off has to undo a previous run. Without this, a host
 # that was enabled once keeps its unit enabled and keeps changing GPU
 # state at every boot from whatever device list was current then, so the
 # host no longer matches the toggle.
-- name: Remove the NVIDIA vGPU host restore unit when disabled
+- name: Remove the NVIDIA vGPU host units when disabled
   when: not (cozystack_enable_nvidia_vgpu_host | default(false) | bool)
   block:
-    - name: Check whether the vGPU host restore unit is installed
+    - name: Check which vGPU host units are installed
       ansible.builtin.stat:
-        path: /etc/systemd/system/cozystack-nvidia-vgpu-restore.service
-      register: _cozystack_vgpu_unit
+        path: "/etc/systemd/system/{{ item }}"
+      register: _cozystack_vgpu_units
+      loop:
+        - cozystack-nvidia-vgpu-restore.service
+        - cozystack-nvidia-vfio-bind.service
 
-    - name: Disable the NVIDIA vGPU host restore unit
+    - name: Disable the installed vGPU host units
       ansible.builtin.systemd:
-        name: cozystack-nvidia-vgpu-restore.service
+        name: "{{ item.item }}"
         enabled: false
-      when: _cozystack_vgpu_unit.stat.exists
+      loop: "{{ _cozystack_vgpu_units.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+      when: item.stat.exists
 
-    - name: Remove the NVIDIA vGPU host restore unit and script
+    - name: Remove the vGPU host units and scripts
       ansible.builtin.file:
         path: "{{ item }}"
         state: absent
       loop:
         - /etc/systemd/system/cozystack-nvidia-vgpu-restore.service
         - /usr/local/sbin/cozystack-nvidia-vgpu-restore
-      notify: Reload systemd for the vGPU host restore unit
+        - /etc/systemd/system/cozystack-nvidia-vfio-bind.service
+        - /usr/local/sbin/cozystack-nvidia-vfio-bind
+      notify: Reload systemd for the vGPU host units

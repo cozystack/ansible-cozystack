@@ -13,3 +13,15 @@ _cozystack_vgpu_bdf_domain_re: '^0*([0-9a-f]*):([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$
 _cozystack_vgpu_bdf_domain_sub: '\1:\2'
 _cozystack_vgpu_bdf_bare_re: '^([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$'
 _cozystack_vgpu_bdf_bare_sub: ':\1'
+
+# What the role accepts as a PCI address at all, before any of the
+# rewriting above: an optional four- or eight-digit domain, as sysfs and
+# nvidia-smi print it. Every check that validates an address uses this.
+_cozystack_vgpu_bdf_valid_re: '^(([0-9a-fA-F]{4}|[0-9a-fA-F]{8}):)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$'
+
+# Cards given whole to vfio-pci. The tasks decide from this whether the
+# bind unit exists at all, and the bind script acts on exactly this list,
+# so the two cannot disagree about which cards are meant.
+_cozystack_nvidia_vfio_devices: >-
+  {{ cozystack_nvidia_vgpu_devices | selectattr('vfio', 'defined')
+     | selectattr('vfio') | list }}
