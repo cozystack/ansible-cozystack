@@ -55,6 +55,7 @@ cluster:
       --disable=servicelb
       --disable=local-storage
       --disable=metrics-server
+      --disable=gateway-api-crd
       --disable-network-policy
       --disable-kube-proxy
       --flannel-backend=none
