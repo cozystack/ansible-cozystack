@@ -47,6 +47,7 @@ Unreleased
 Bugfixes
 --------
 
+- The example inventories pass ``--disable=gateway-api-crd`` to k3s. Since v1.37 k3s deploys its own standard channel Gateway API CRDs, which block the Cozystack ``gateway-api-crds`` package. Clusters where k3s already deployed them need the flag on every server plus a manual CRD cleanup; the README lists the steps.
 - Prepare playbooks now set an LVM ``global_filter`` in
   ``/etc/lvm/lvm.conf`` excluding ``/dev/drbd*``, ``/dev/dm-*``,
   ``/dev/zd*`` and ``/dev/loop*`` so the host LVM does not scan or
