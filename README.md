@@ -312,7 +312,7 @@ Fix: flush the INPUT chain and set policy to ACCEPT before deploying k3s.
 Cozystack replaces several k3s built-in components. Required server flags:
 
 ```text
---disable=traefik,servicelb,local-storage,metrics-server
+--disable=traefik,servicelb,local-storage,metrics-server,gateway-api-crd
 --disable-network-policy --disable-kube-proxy
 --flannel-backend=none --cluster-domain=cozy.local
 --kubelet-arg=max-pods=220
@@ -324,11 +324,62 @@ Cozystack replaces several k3s built-in components. Required server flags:
 | `--disable=servicelb` | Replaced by MetalLB |
 | `--disable=local-storage` | Replaced by LINSTOR |
 | `--disable=metrics-server` | Replaced by VictoriaMetrics |
+| `--disable=gateway-api-crd` | Cozystack installs its own Gateway API CRDs (experimental channel) |
 | `--disable-network-policy` | Network policies managed by KubeOVN |
 | `--disable-kube-proxy` | Replaced by Cilium/KubeOVN |
 | `--flannel-backend=none` | CNI provided by Cozystack (Cilium + KubeOVN) |
 | `--cluster-domain=cozy.local` | Required service discovery domain |
 | `--kubelet-arg=max-pods=220` | Cozystack runs many pods per node |
+
+Since v1.37, k3s deploys standard channel Gateway API CRDs as the packaged `gateway-api-crd` component. The Cozystack `gateway-api-crds` package cannot install over them: the `safe-upgrades` admission policy that ships with them rejects experimental CRDs on top of standard ones.
+
+On a cluster where k3s already deployed the component, the steps below need Cozystack v1.7.0 or later: the `gateway-api-crds` package of v1.6.x does not serve the v1 TCPRoute and UDPRoute that the k3s CRDs store, and the API server refuses the forced reconcile there. Add the flag to `cozystack_k3s_server_args` and re-run `k3s.orchestration.site` (or the whole `site.yml`). Every server has to restart with the flag, because a server that restarts without it applies the chart again. `k3s.orchestration` 1.2.1 restarts the joined servers only when `config.yaml` changes, so run `systemctl restart k3s` on each of them yourself, one at a time. The command returns once that server's etcd and API server are up again; restart the next server only after that. This prints every server that does not report the flag yet, and nothing once all of them do:
+
+```bash
+kubectl get nodes --selector node-role.kubernetes.io/control-plane=true \
+  --output jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.k3s\.io/node-args}{"\n"}{end}' \
+  | grep --invert-match --extended-regexp '[",]gateway-api-crd[",]'
+```
+
+The annotation can trail a restart by a few seconds, so run it again if it lists a server you have just restarted.
+
+k3s then uninstalls its chart in the background. The CRDs stay behind because they carry `helm.sh/resource-policy: keep`. Wait for the uninstall to finish, then force a reconcile of the Cozystack release, which does not notice the change by itself while it is Ready, and wait until the release has handled it:
+
+```bash
+ts=$(date +%s)
+kubectl --namespace kube-system wait --for=delete helmchart.helm.cattle.io/gateway-api-crd --timeout=10m &&
+  kubectl --namespace cozy-gateway-api annotate helmrelease gateway-api-crds --overwrite \
+    reconcile.fluxcd.io/requestedAt="$ts" reconcile.fluxcd.io/forceAt="$ts" &&
+  kubectl --namespace cozy-gateway-api wait helmrelease gateway-api-crds \
+    --for=jsonpath='{.status.lastHandledForceAt}'="$ts" --timeout=10m
+```
+
+If a wait times out, stop there. The release has picked up the forced reconcile once these commands return, and runs the upgrade for a while after that: run the checks below, and run them again while the release reports READY `Unknown`. The release has taken the CRDs over in place, with the objects stored in them, if the first check prints `experimental`, where the k3s CRDs print `standard`, and the second reports the release as Ready:
+
+```bash
+kubectl get crd gateways.gateway.networking.k8s.io \
+  --output jsonpath='{.metadata.annotations.gateway\.networking\.k8s\.io/channel}{"\n"}'
+kubectl --namespace cozy-gateway-api get helmrelease gateway-api-crds
+```
+
+If the release fails with `Installing experimental CRDs on top of standard channel CRDs is prohibited` instead, the policy that rejects it is the one of the same name that the Cozystack package ships: a failed Cozystack install over the k3s CRDs takes that policy over, and the k3s uninstall leaves it in place. On any other failure, stop there. Check that the policy is the Cozystack one, which prints `gateway-api-crds`, and stop if it prints anything else:
+
+```bash
+kubectl get validatingadmissionpolicy safe-upgrades.gateway.networking.k8s.io \
+  --output jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}{"\n"}'
+```
+
+Then delete the policy and its binding and force the reconcile again. The release takes the CRDs over in place and re-creates both, which the two checks above confirm, run the same way:
+
+```bash
+kubectl delete validatingadmissionpolicybinding safe-upgrades.gateway.networking.k8s.io
+kubectl delete validatingadmissionpolicy safe-upgrades.gateway.networking.k8s.io
+ts=$(date +%s)
+kubectl --namespace cozy-gateway-api annotate helmrelease gateway-api-crds --overwrite \
+  reconcile.fluxcd.io/requestedAt="$ts" reconcile.fluxcd.io/forceAt="$ts" &&
+  kubectl --namespace cozy-gateway-api wait helmrelease gateway-api-crds \
+    --for=jsonpath='{.status.lastHandledForceAt}'="$ts" --timeout=10m
+```
 
 Required server config (`/etc/rancher/k3s/config.yaml`):
 
