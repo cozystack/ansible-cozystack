@@ -65,7 +65,7 @@ run_negative "server_config_yaml blanked" \
 # behavioural check still passes for that file.
 run_negative "cozystack_k3s_server_args drifted in one inventory" \
   "tests/ci-inventory.yml" \
-  '.cluster.vars.cozystack_k3s_server_args = "--disable=traefik --disable=servicelb --disable=local-storage --disable=metrics-server --disable-network-policy --disable-kube-proxy --flannel-backend=none --cluster-domain=cozy.local --kubelet-arg=max-pods=999"'
+  '.cluster.vars.cozystack_k3s_server_args = "--disable=traefik --disable=servicelb --disable=local-storage --disable=metrics-server --disable=gateway-api-crd --disable-network-policy --disable-kube-proxy --flannel-backend=none --cluster-domain=cozy.local --kubelet-arg=max-pods=999"'
 
 # Variable re-introduced into a prepare playbook (set_fact / play-vars
 # regression) — must be rejected even while the inventory stays correct.

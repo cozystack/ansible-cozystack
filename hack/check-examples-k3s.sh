@@ -54,7 +54,7 @@ inventories=(
 )
 # A representative subset of the flags every inventory must end up passing to
 # k3s, plus the config keys — enough to detect a dropped/garbled value.
-required_flags=(--disable=traefik --disable-kube-proxy --flannel-backend=none --cluster-domain=cozy.local)
+required_flags=(--disable=traefik --disable=gateway-api-crd --disable-kube-proxy --flannel-backend=none --cluster-domain=cozy.local)
 required_config=(cluster-cidr service-cidr)
 
 err=0

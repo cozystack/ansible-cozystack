@@ -414,6 +414,16 @@ jobs:
             get package cozystack.cozystack-platform \
             --namespace cozy-system
 
+      - name: Verify k3s did not deploy its Gateway API CRDs chart
+        run: |
+          charts="$(sudo kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml \
+            get helmcharts --namespace kube-system --output name)"
+          echo "$charts"
+          if grep --quiet '/gateway-api-crd$' <<<"$charts"; then
+            echo "ERROR: k3s deployed HelmChart kube-system/gateway-api-crd despite --disable=gateway-api-crd"
+            exit 1
+          fi
+
       - name: Test idempotency (second run)
         run: >-
           sudo env "PATH=$PATH" "HOME=$HOME" ansible-playbook examples/ubuntu/site.yml

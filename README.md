@@ -298,7 +298,7 @@ Fix: flush the INPUT chain and set policy to ACCEPT before deploying k3s.
 Cozystack replaces several k3s built-in components. Required server flags:
 
 ```text
---disable=traefik,servicelb,local-storage,metrics-server
+--disable=traefik,servicelb,local-storage,metrics-server,gateway-api-crd
 --disable-network-policy --disable-kube-proxy
 --flannel-backend=none --cluster-domain=cozy.local
 --kubelet-arg=max-pods=220
@@ -310,11 +310,35 @@ Cozystack replaces several k3s built-in components. Required server flags:
 | `--disable=servicelb` | Replaced by MetalLB |
 | `--disable=local-storage` | Replaced by LINSTOR |
 | `--disable=metrics-server` | Replaced by VictoriaMetrics |
+| `--disable=gateway-api-crd` | Cozystack installs its own Gateway API CRDs (experimental channel) |
 | `--disable-network-policy` | Network policies managed by KubeOVN |
 | `--disable-kube-proxy` | Replaced by Cilium/KubeOVN |
 | `--flannel-backend=none` | CNI provided by Cozystack (Cilium + KubeOVN) |
 | `--cluster-domain=cozy.local` | Required service discovery domain |
 | `--kubelet-arg=max-pods=220` | Cozystack runs many pods per node |
+
+Since v1.37, k3s deploys standard channel Gateway API CRDs as the packaged `gateway-api-crd` component. The Cozystack `gateway-api-crds` package cannot install over them: the CRDs are owned by the k3s Helm release, and the `safe-upgrades` admission policy that ships with it rejects experimental CRDs on top of standard ones.
+
+On a cluster where k3s already deployed the component, add the flag to `cozystack_k3s_server_args` and re-run `k3s.orchestration.site` (or the whole `site.yml`). Every server has to restart with the flag, and `k3s.orchestration` 1.2.1 restarts the joined servers only when `config.yaml` changes, so run `systemctl restart k3s` on each of them yourself, one at a time. k3s then uninstalls its chart, but the CRDs stay behind because they carry `helm.sh/resource-policy: keep`. The playbooks do not remove them: deleting a CRD deletes every object of that kind, including Gateways and routes already created on top of them. List those objects first:
+
+```bash
+for crd in $(kubectl api-resources --api-group=gateway.networking.k8s.io --output name); do
+  kubectl get "$crd" --all-namespaces
+done
+```
+
+If objects are listed, they go away with the CRDs. Back them up and re-create them once the Cozystack CRDs are in place.
+
+Delete the CRDs, then force a reconcile of the Cozystack release. A release that is already Ready does not notice the deleted CRDs by itself:
+
+```bash
+kubectl delete crd $(kubectl api-resources --api-group=gateway.networking.k8s.io --output name)
+ts=$(date +%s)
+kubectl --namespace cozy-gateway-api annotate helmrelease gateway-api-crds --overwrite \
+  reconcile.fluxcd.io/requestedAt="$ts" reconcile.fluxcd.io/forceAt="$ts"
+```
+
+Once the release has installed its CRDs, `kubectl get crd gateways.gateway.networking.k8s.io` shows the CRD again.
 
 Required server config (`/etc/rancher/k3s/config.yaml`):
 
