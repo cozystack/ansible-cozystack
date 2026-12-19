@@ -155,7 +155,7 @@
 
     # Enabled, not started. Creating virtual functions or enabling MIG
     # mode changes hardware state that running VMs depend on, so the
-    # change lands at the next boot; an operator who wants it now starts
+    # change lands at the next boot; an operator who wants it now restarts
     # the unit inside a maintenance window. `systemctl enable` reads the
     # unit file from disk, so it does not need the handler's reload to
     # have run first.
