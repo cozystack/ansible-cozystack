@@ -187,6 +187,8 @@ def test_role_validates_device_identifiers():
     for value in (
         "0000:41:00.0",
         "00000000:41:00.0",
+        # A VMD domain, as sysfs prints it.
+        "10000:41:00.0",
         "41:00.0",
         "GPU-12345678-1234-1234-1234-123456789abc",
     ):
@@ -200,6 +202,8 @@ def test_role_validates_device_identifiers():
         "0000:41:00.8",
         "0000:41:00",
         "0000:41:0.0",
+        "000:41:00.0",
+        "000000000:41:00.0",
         "GPU-123",
         "",
     ):

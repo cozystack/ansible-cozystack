@@ -316,20 +316,24 @@ jobs:
           set -euo pipefail
           devices='{"cozystack_nvidia_vgpu_devices":[
             {"address":"0000:41:00.0","vgpu_profiles":{"0000:41:00.5":1155}},
-            {"address":"0001:41:00.0","vgpu_profiles":{"0001:41:00.5":1160}}]}'
+            {"address":"0001:41:00.0","vgpu_profiles":{"0001:41:00.5":1160}},
+            {"address":"10000:41:00.0","vgpu_profiles":{"10000:41:00.5":1170}}]}'
           sudo env "PATH=$PATH" "HOME=$HOME" ansible-playbook \
             tests/test-nvidia-vgpu-host-idempotency.yml --extra-vars "$devices"
           echo "OK: cards on different PCI segments accepted"
 
       # Writing 0 to a function's current_vgpu_type does not set a
       # profile, so a profile id of 0 is a configuration error rather
-      # than a value to pass through.
+      # than a value to pass through. A VF key's domain is held to the
+      # same four to eight digits as an address's.
       - name: Test that a zero profile id is rejected
         run: |
           set +e
           for v in '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","vgpu_profile":0}]}' \
                    '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","vgpu_profiles":{"0000:41:00.5":0}}]}' \
-                   '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","mig":false}]}'; do
+                   '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","mig":false}]}' \
+                   '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","vgpu_profiles":{"000:41:00.5":1155}}]}' \
+                   '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","vgpu_profiles":{"000000000:41:00.5":1155}}]}'; do
             output="$(sudo env "PATH=$PATH" "HOME=$HOME" ansible-playbook \
               tests/test-nvidia-vgpu-host-idempotency.yml --extra-vars "$v" 2>&1)"
             status=$?

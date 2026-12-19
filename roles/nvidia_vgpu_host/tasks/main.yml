@@ -17,7 +17,7 @@
           - item.address is defined
           - item.address is string
           - >-
-            item.address is match('^(([0-9a-fA-F]{4}|[0-9a-fA-F]{8}):)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$')
+            item.address is match('^([0-9a-fA-F]{4,8}:)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$')
             or item.address is match('^GPU-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
           - (item.sriov is not defined) or (item.sriov is boolean)
           - (item.mig is not defined) or (item.mig is boolean)
@@ -31,7 +31,7 @@
           Invalid entry in cozystack_nvidia_vgpu_devices:
           {{ item | to_json }}.
           Each entry needs an `address` that is either a PCI address
-          (0000:41:00.0, with an optional 4- or 8-digit domain) or a GPU
+          (0000:41:00.0, with an optional domain of 4 to 8 hex digits) or a GPU
           UUID (GPU-<uuid>); a bare GPU index is rejected because
           indices are not stable across re-enumeration. `sriov` and
           `mig` must be booleans and `vgpu_profiles` a mapping of VF
@@ -99,7 +99,7 @@
       ansible.builtin.assert:
         that:
           - >-
-            item.key is match('^(([0-9a-fA-F]{4}|[0-9a-fA-F]{8}):)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$')
+            item.key is match('^([0-9a-fA-F]{4,8}:)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$')
           - item.value is integer and item.value > 0
         fail_msg: >-
           Invalid per-VF vGPU profile assignment {{ item.key | to_json }}:
