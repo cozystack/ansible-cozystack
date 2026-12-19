@@ -150,6 +150,7 @@
         owner: root
         group: root
         mode: "0644"
+      register: _cozystack_vgpu_unit_file
       notify: Reload systemd for the vGPU host restore unit
 
     # Enabled, not started. Creating virtual functions or enabling MIG
@@ -162,6 +163,10 @@
       ansible.builtin.systemd:
         name: cozystack-nvidia-vgpu-restore.service
         enabled: true
+      # Skipped in check mode whenever this run would create or change the
+      # unit file: check mode writes neither, and systemd fails on a unit
+      # it cannot find.
+      when: not (ansible_check_mode and _cozystack_vgpu_unit_file is changed)
 
 # Turning the toggle off has to undo a previous run. Without this, a host
 # that was enabled once keeps its unit enabled and keeps changing GPU

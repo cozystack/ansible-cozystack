@@ -234,6 +234,19 @@ jobs:
           ansible-galaxy collection build
           ansible-galaxy collection install cozystack-installer-*.tar.gz --force
 
+      # Nothing of the role is on the runner yet, as on a host that runs
+      # it for the first time; check mode must not fail on a unit that
+      # it would install, and must not install it.
+      - name: Test check mode on a host the role has not run on
+        run: |
+          set -euo pipefail
+          sudo env "PATH=$PATH" "HOME=$HOME" ansible-playbook \
+            tests/test-nvidia-vgpu-host-idempotency.yml --check
+          if [ -e /etc/systemd/system/cozystack-nvidia-vgpu-restore.service ]; then
+            echo "ERROR: check mode wrote the restore unit"
+            exit 1
+          fi
+
       # The runner has no NVIDIA GPU, which is the point: this asserts
       # the artifacts render correctly, the unit is skipped by its
       # condition rather than failing, and every path the script can
