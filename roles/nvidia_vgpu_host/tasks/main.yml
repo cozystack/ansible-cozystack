@@ -1,4 +1,19 @@
 ---
+# Ahead of both blocks, which read the toggle through `| bool`: that filter
+# reads a value it does not know as false, silently on older ansible-core
+# and with a deprecation warning on current releases, so a misspelled
+# toggle would run the removal path on a host that asked for the unit.
+- name: Validate the NVIDIA vGPU host toggle
+  ansible.builtin.assert:
+    that:
+      - >-
+        (cozystack_enable_nvidia_vgpu_host | default(false) | string | lower)
+        in ['true', 'false', 'yes', 'no', 'on', 'off', '1', '0']
+    fail_msg: >-
+      cozystack_enable_nvidia_vgpu_host must be a boolean (true, false,
+      yes, no, on, off, 1 or 0), got
+      {{ cozystack_enable_nvidia_vgpu_host | to_json }}.
+
 # Both paths sit inside one gated block each. A per-task `when` can be
 # forgotten on the next task added; a single gate cannot.
 - name: Restore NVIDIA vGPU host state across reboots

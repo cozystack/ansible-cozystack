@@ -350,6 +350,50 @@ jobs:
           set -e
           echo "OK: zero profile ids and entries that ask for nothing are rejected"
 
+      # `| bool` would read a misspelled toggle as false and remove the
+      # unit, so the role refuses one before either path runs. The
+      # false spellings `| bool` reads, as -e and INI group vars give
+      # them, still turn the role off.
+      - name: Test that the toggle refuses a typo and still takes "no"
+        run: |
+          set -euo pipefail
+          unit=/etc/systemd/system/cozystack-nvidia-vgpu-restore.service
+          run() {
+            sudo env "PATH=$PATH" "HOME=$HOME" ansible-playbook \
+              tests/test-nvidia-vgpu-host-idempotency.yml \
+              --extra-vars "{\"cozystack_enable_nvidia_vgpu_host\":\"$1\"}" </dev/null 2>&1
+          }
+          run yes
+          if [ ! -e "$unit" ]; then
+            echo "ERROR: yes did not install the unit"
+            exit 1
+          fi
+          status=0
+          output="$(run ture)" || status=$?
+          if [ "$status" -eq 0 ]; then
+            echo "ERROR: a misspelled toggle was accepted"
+            exit 1
+          fi
+          if ! grep -q "cozystack_enable_nvidia_vgpu_host must be a boolean" <<< "$output"; then
+            echo "ERROR: rejected for the wrong reason"
+            echo "$output" | tail -20
+            exit 1
+          fi
+          if [ ! -e "$unit" ]; then
+            echo "ERROR: the misspelled toggle removed the unit before it was refused"
+            exit 1
+          fi
+          if ! systemctl is-enabled --quiet cozystack-nvidia-vgpu-restore.service; then
+            echo "ERROR: the misspelled toggle disabled the unit before it was refused"
+            exit 1
+          fi
+          run no
+          if [ -e "$unit" ]; then
+            echo "ERROR: no did not remove the unit"
+            exit 1
+          fi
+          echo "OK: the toggle refuses ture and takes yes and no"
+
       - name: Apply the role on its own
         run: >-
           sudo env "PATH=$PATH" "HOME=$HOME" ansible-playbook
