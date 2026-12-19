@@ -1,0 +1,19 @@
+# Rewrites any spelling of a PCI address to the four-digit-domain form
+# sysfs uses, so operator-written addresses, nvidia-smi's eight-digit
+# output and sysfs names compare equal. The domain is canonicalised, not
+# discarded: on a host with more than one PCI segment, 0000:41:00.0 and
+# 0001:41:00.0 are different cards, and collapsing them would let the
+# script act on hardware nobody declared. A GPU UUID has no domain and
+# is only lowercased.
+normalise_bdf() {
+  local value="${1,,}"
+  if [[ "$value" =~ ^([0-9a-f]+):([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])$ ]]; then
+    printf '%04x:%s' "$((16#${BASH_REMATCH[1]}))" "${BASH_REMATCH[2]}" || true
+    return 0
+  fi
+  if [[ "$value" =~ ^[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$ ]]; then
+    printf '0000:%s' "$value" || true
+    return 0
+  fi
+  printf '%s' "$value" || true
+}

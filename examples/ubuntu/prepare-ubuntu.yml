@@ -733,7 +733,8 @@
     # is installed directly on the node, nothing restores any of it.
     # gpu-operator's vGPU Manager container does, but only on hosts it
     # manages. Opt in per host group and name the GPUs; see the role's
-    # README section.
+    # README section. The same role binds the GPUs given whole to
+    # vfio-pci at every boot.
     # Included unconditionally: the role gates both its paths on
     # cozystack_enable_nvidia_vgpu_host itself, and gating the include
     # too would make turning the toggle back off unreachable, leaving a
