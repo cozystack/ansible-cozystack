@@ -325,15 +325,17 @@ jobs:
       # Writing 0 to a function's current_vgpu_type does not set a
       # profile, so a profile id of 0 is a configuration error rather
       # than a value to pass through. A VF key's domain is held to the
-      # same four to eight digits as an address's.
-      - name: Test that a zero profile id is rejected
+      # same four to eight digits as an address's, and a misspelled key
+      # would leave its setting unapplied without a word.
+      - name: Test that a zero profile id and an unknown key are rejected
         run: |
           set +e
           for v in '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","vgpu_profile":0}]}' \
                    '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","vgpu_profiles":{"0000:41:00.5":0}}]}' \
                    '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","mig":false}]}' \
                    '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","vgpu_profiles":{"000:41:00.5":1155}}]}' \
-                   '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","vgpu_profiles":{"000000000:41:00.5":1155}}]}'; do
+                   '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","vgpu_profiles":{"000000000:41:00.5":1155}}]}' \
+                   '{"cozystack_nvidia_vgpu_devices":[{"address":"0000:41:00.0","sriov":true,"vgpu_profle":1155}]}'; do
             output="$(sudo env "PATH=$PATH" "HOME=$HOME" ansible-playbook \
               tests/test-nvidia-vgpu-host-idempotency.yml --extra-vars "$v" 2>&1)"
             status=$?
@@ -348,7 +350,7 @@ jobs:
             fi
           done
           set -e
-          echo "OK: zero profile ids and entries that ask for nothing are rejected"
+          echo "OK: zero profile ids, entries that ask for nothing and unknown keys are rejected"
 
       # `| bool` would read a misspelled toggle as false and remove the
       # unit, so the role refuses one before either path runs. The

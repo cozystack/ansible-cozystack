@@ -32,6 +32,10 @@
           - item.address is defined
           - item.address is string
           - >-
+            item.keys() | list
+            | difference(['address', 'sriov', 'mig', 'vgpu_profile', 'vgpu_profiles'])
+            | length == 0
+          - >-
             item.address is match('^([0-9a-fA-F]{4,8}:)?[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$')
             or item.address is match('^GPU-[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$')
           - (item.sriov is not defined) or (item.sriov is boolean)
@@ -53,7 +57,9 @@
           address to profile id, whose values are positive: 0 is not a
           profile id. An entry must also ask for something, so set
           `sriov` or `mig` to true, give a `vgpu_profile`, or give a
-          non-empty `vgpu_profiles`, or leave the card out.
+          non-empty `vgpu_profiles`, or leave the card out. Any other key
+          is rejected, so a misspelled one cannot leave its setting
+          unapplied.
       loop: "{{ cozystack_nvidia_vgpu_devices }}"
       loop_control:
         label: "{{ item.address | default('<no address>') }}"
