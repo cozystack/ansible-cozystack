@@ -92,12 +92,20 @@ def _when_text(entry):
 
 def test_tasks_are_gated_by_blocks_on_both_paths():
     tasks = _load_yaml(TASKS)
+    # The toggle check runs first and ungated: a value the blocks' `| bool`
+    # cannot read must fail before either block decides anything.
+    check = tasks[0]
+    assert "ansible.builtin.assert" in check and "when" not in check, (
+        "the first entry must be the ungated toggle check"
+    )
+    assert TOGGLE in " ".join(check["ansible.builtin.assert"]["that"])
+    tasks = tasks[1:]
     assert len(tasks) == 2, (
-        "tasks/main.yml must hold exactly two top-level entries, each "
-        "wrapping its tasks in one gated block: the enabled path and the "
-        "path that undoes it. A per-task gate can be forgotten on the "
-        "next task added; a block gate cannot. Found %d entries."
-        % len(tasks)
+        "after the toggle check, tasks/main.yml must hold exactly two "
+        "top-level entries, each wrapping its tasks in one gated block: "
+        "the enabled path and the path that undoes it. A per-task gate "
+        "can be forgotten on the next task added; a block gate cannot. "
+        "Found %d entries." % len(tasks)
     )
     gates = []
     for entry in tasks:
@@ -123,7 +131,7 @@ def test_disabling_the_role_undoes_a_previous_run():
     # Without this, a host enabled once keeps the unit enabled and keeps
     # changing GPU state at every boot from whatever device list was
     # current then, so the host stops matching the toggle.
-    tasks = _load_yaml(TASKS)
+    tasks = [entry for entry in _load_yaml(TASKS) if "block" in entry]
     disabled = [entry for entry in tasks if "not " in _when_text(entry)]
     body = yaml.safe_dump(disabled[0]["block"])
     assert "enabled: false" in body, (
@@ -187,6 +195,8 @@ def test_role_validates_device_identifiers():
     for value in (
         "0000:41:00.0",
         "00000000:41:00.0",
+        # A VMD domain, as sysfs prints it.
+        "10000:41:00.0",
         "41:00.0",
         "GPU-12345678-1234-1234-1234-123456789abc",
     ):
@@ -200,6 +210,8 @@ def test_role_validates_device_identifiers():
         "0000:41:00.8",
         "0000:41:00",
         "0000:41:0.0",
+        "000:41:00.0",
+        "000000000:41:00.0",
         "GPU-123",
         "",
     ):
