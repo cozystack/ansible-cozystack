@@ -18,13 +18,15 @@ Deploys the Cozystack operator and Platform Package using the `kubernetes.core.h
 
 ### Controller (where you run Ansible)
 
-- Python >= 3.9
-- Ansible >= 2.15
+- Python >= 3.11
+- ansible-core >= 2.19 (required by the pinned `community.general`)
 - Required collections (install via `requirements.yml` in the repository root):
 
 ```bash
 ansible-galaxy collection install --requirements-file requirements.yml
 ```
+
+They are installed from their git repositories at pinned tags, so the controller needs access to github.com. For an air-gapped controller, fetch them elsewhere with `ansible-galaxy collection download` or point `source` at a mirror.
 
 - SSH access to the target nodes
 
@@ -326,6 +328,8 @@ service-cidr: 10.43.0.0/16
 These CIDRs are the k3s defaults. The example clusters set them via the `server_config_yaml` variable consumed by `k3s.orchestration`, defined in `examples/<distro>/inventory.yml`. The role variables `cozystack_pod_cidr` and `cozystack_svc_cidr` must match — they default to the same values. On isp-slim-generic, the slim variant for k3s, the chart ignores both: Cilium takes pod ranges from k3s.
 
 ## Installation
+
+Install the [required collections](#controller-where-you-run-ansible) first: any that are missing are resolved from Ansible Galaxy.
 
 ```bash
 ansible-galaxy collection install git+https://github.com/cozystack/ansible-cozystack.git

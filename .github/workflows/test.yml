@@ -21,6 +21,12 @@ jobs:
       - name: Self-test version-invariant check
         run: ./hack/test-check-versions.sh
 
+      - name: Check that pinned collection tags still point at their commits
+        run: ./hack/check-collection-pins.sh
+
+      - name: Self-test the collection tag check
+        run: ./hack/test-check-collection-pins.sh
+
       - name: Set up Python
         uses: actions/setup-python@v7.1.0
         with:
@@ -29,13 +35,15 @@ jobs:
       - name: Install dependencies
         run: pip install ansible-core ansible-lint
 
+      # Ahead of the built collection: its dependencies are resolved from
+      # Galaxy unless they are already installed.
+      - name: Install collection dependencies
+        run: ansible-galaxy collection install --requirements-file requirements.yml
+
       - name: Build and install collection
         run: |
           ansible-galaxy collection build
           ansible-galaxy collection install cozystack-installer-*.tar.gz --force
-
-      - name: Install collection dependencies
-        run: ansible-galaxy collection install --requirements-file requirements.yml
 
       - name: Run ansible-lint
         run: ansible-lint
@@ -101,6 +109,9 @@ jobs:
       - name: Install Ansible
         run: pip install ansible-core
 
+      - name: Install collection dependencies
+        run: ansible-galaxy collection install --requirements-file requirements.yml
+
       - name: Build and install collection
         run: |
           ansible-galaxy collection build
@@ -161,6 +172,9 @@ jobs:
 
       - name: Install Ansible
         run: pip install ansible-core
+
+      - name: Install collection dependencies
+        run: ansible-galaxy collection install --requirements-file requirements.yml
 
       - name: Build and install collection
         run: |
@@ -228,6 +242,9 @@ jobs:
 
       - name: Install Ansible
         run: pip install ansible-core
+
+      - name: Install collection dependencies
+        run: ansible-galaxy collection install --requirements-file requirements.yml
 
       - name: Build and install collection
         run: |
@@ -441,15 +458,16 @@ jobs:
       - name: Install Ansible
         run: pip install ansible-core
 
+      - name: Install collection dependencies
+        run: ansible-galaxy collection install --requirements-file requirements.yml
+
       - name: Build and install collection
         run: |
           ansible-galaxy collection build
           ansible-galaxy collection install cozystack-installer-*.tar.gz --force
 
-      - name: Install collection dependencies
-        run: |
-          ansible-galaxy collection install --requirements-file requirements.yml
-          ansible-galaxy collection install --requirements-file tests/requirements.yml
+      - name: Install test dependencies
+        run: ansible-galaxy collection install --requirements-file tests/requirements.yml
 
       - name: Run full pipeline
         run: >-

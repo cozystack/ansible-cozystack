@@ -1,8 +1,21 @@
 ---
 collections:
   - name: ansible.posix
+    source: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: 2.2.2
   - name: community.general
+    source: https://github.com/ansible-collections/community.general.git
+    type: git
+    version: 14.1.0
+  - name: community.library_inventory_filtering_v1
+    source: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 1.1.5
   - name: kubernetes.core
+    source: https://github.com/ansible-collections/kubernetes.core.git
+    type: git
+    version: 7.0.0
   - name: k3s.orchestration
     source: https://github.com/k3s-io/k3s-ansible.git
     type: git

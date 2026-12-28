@@ -1,5 +1,21 @@
 ---
+# Tags, because ansible-galaxy crashes on a commit SHA here once the
+# collection is installed. A tag can be moved, so CI compares each one with
+# the commit next to it (hack/check-collection-pins.sh).
 collections:
   - name: ansible.posix
+    source: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: 2.2.2 # e98d9a0756458be1ac710988498000973889075c
   - name: community.general
+    source: https://github.com/ansible-collections/community.general.git
+    type: git
+    version: 14.1.0 # cc761228a823927e5e9e85a6d8b0683aa0269ddd
+  - name: community.library_inventory_filtering_v1
+    source: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 1.1.5 # 5f70dd8678885157cb186e8b64382a30cab3e12f
   - name: kubernetes.core
+    source: https://github.com/ansible-collections/kubernetes.core.git
+    type: git
+    version: 7.0.0 # a58580960110c95154d925dda47f7bfa1ac4aea5
