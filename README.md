@@ -190,7 +190,7 @@ Written as a drop-in that containerd merges on top of k3s's generated `config.to
 /var/lib/rancher/k3s/agent/etc/containerd/config-v3.toml.d/10-cozystack-cri.toml
 ```
 
-`config-v3.toml.d` and the `io.containerd.cri.v1.runtime` plugin table are the containerd 2.x (config version 3) paths shipped by current k3s (the example inventories pin `k3s_version: v1.36.1+k3s1`), and the drop-in content is hardcoded for that — `version = 3` and the v3 table. `cozystack_k3s_containerd_dropin_dir` only relocates the file; it does not rewrite the content. So on a containerd 1.x cluster (older k3s) this drop-in does not apply as-is — write your own under `config.toml.d/` with `version = 2` and the `io.containerd.grpc.v1.cri` table. The drop-in is read at first k3s start in the full pipeline; on a re-run against a running cluster a handler restarts k3s so the change takes effect.
+`config-v3.toml.d` and the `io.containerd.cri.v1.runtime` plugin table are the containerd 2.x (config version 3) paths shipped by current k3s (the example inventories pin such a version in `k3s_version`), and the drop-in content is hardcoded for that — `version = 3` and the v3 table. `cozystack_k3s_containerd_dropin_dir` only relocates the file; it does not rewrite the content. So on a containerd 1.x cluster (older k3s) this drop-in does not apply as-is — write your own under `config.toml.d/` with `version = 2` and the `io.containerd.grpc.v1.cri` table. The drop-in is read at first k3s start in the full pipeline; on a re-run against a running cluster a handler restarts k3s so the change takes effect.
 
 k3s also exposes a native `--nonroot-devices` flag (valid on both server and agent) that sets the same containerd option. This collection uses the config drop-in instead because it applies uniformly to every node in the `cluster` group — including agent/worker nodes, for which the example playbooks do not wire `extra_agent_args` — and because it can be applied to an already-running cluster, which an install-time k3s flag cannot.
 
@@ -408,6 +408,8 @@ collections:
     version: main
 ```
 
+Add `--force` when `cozystack.installer` is already installed, from this file or from another source: `ansible-galaxy` can't compare the branch name `main` with the installed version and fails with `Non integer values in LooseVersion`.
+
 ## Quick start
 
 1. Create your environment (pick your distro — see `examples/ubuntu/`, `examples/rhel/`, or `examples/suse/`):
@@ -426,6 +428,8 @@ my-env/
 ```bash
 ansible-galaxy collection install --requirements-file requirements.yml
 ```
+
+Add `--force` when `cozystack.installer` is already installed: `ansible-galaxy` can't compare its `v`-prefixed git tag with the installed version and fails with `Non integer values in LooseVersion`.
 
 3. Run the full pipeline:
 
@@ -466,14 +470,15 @@ Runs on `server[0]` only.
 | Variable | Default | Description |
 | --- | --- | --- |
 | `cozystack_chart_ref` | `oci://ghcr.io/cozystack/cozystack/cozy-installer` | Helm chart OCI reference |
-| `cozystack_chart_version` | `1.3.1` | Helm chart version |
+| `cozystack_chart_version` | same as the collection version | Helm chart version |
 | `cozystack_release_name` | `cozy-installer` | Helm release name |
-| `cozystack_release_namespace` | `kube-system` | Namespace for Helm release secret |
+| `cozystack_release_namespace` | `cozy-system` | Namespace for Helm release secret |
 | `cozystack_operator_variant` | `generic` | Operator variant: generic, talos, hosted |
 | `cozystack_api_server_port` | `6443` | API server port |
 | `cozystack_kubeconfig` | `/etc/rancher/k3s/k3s.yaml` | Kubeconfig path on target |
 | `cozystack_helm_version` | `3.20.0` | Helm binary version to install |
 | `cozystack_helm_binary` | `/usr/local/bin/helm` | Path to Helm binary on target |
+| `cozystack_helm_diff_version` | `3.12.5` | helm-diff plugin version to install |
 | `cozystack_create_platform_package` | `true` | Create Platform Package CR after install |
 | `cozystack_platform_variant` | `isp-full-generic` | Platform variant: default, isp-full, isp-hosted, isp-full-generic. Cozystack releases that include cozystack/cozystack#4595 also accept isp-slim-generic (the minimal variant for k3s), isp-slim (its Talos counterpart) and isp-hosted-slim. |
 | `cozystack_root_host` | `""` | Domain for Cozystack services (empty = skip publishing) |
@@ -549,7 +554,7 @@ Keeping them in the inventory is required, not cosmetic. `set_fact`/`group_by` (
 
 ### Opt-in OIDC for the parent k3s API
 
-This feature is **Unreleased** and is not included in collection tag `v1.7.0`. It requires the collection from `main` or a build of the current source checkout. The example requirements remain pinned to the released version; their normal pipelines do not import the new playbook. After installing the example requirements, install the unreleased collection explicitly:
+This feature is **Unreleased** and is not in a tagged collection release yet. It requires the collection from `main` or a build of the current source checkout. The example requirements remain pinned to the released version; their normal pipelines do not import the new playbook. After installing the example requirements, install the unreleased collection explicitly:
 
 ```bash
 ansible-galaxy collection install 'git+https://github.com/cozystack/ansible-cozystack.git,main' --force
