@@ -55,6 +55,7 @@ Bugfixes
 
 - ``nvidia_vgpu_host``: a PCI address may carry a domain of four to eight hex digits, so a card behind VMD (domain ``10000``) can be declared. Check mode no longer fails on a host the role has not run on yet. To apply a change before the next boot, restart the restore unit; a start does nothing once it has run successfully.
 
+- The example inventories pass ``--disable=gateway-api-crd`` to k3s. Since v1.37 k3s deploys its own standard channel Gateway API CRDs, which block the Cozystack ``gateway-api-crds`` package. Clusters where k3s already deployed them need the flag on every server and a forced reconcile of the Cozystack release, which takes Cozystack v1.7.0 or later; the README lists the steps.
 - Prepare playbooks now set an LVM ``global_filter`` in
   ``/etc/lvm/lvm.conf`` excluding ``/dev/drbd*``, ``/dev/dm-*``,
   ``/dev/zd*`` and ``/dev/loop*`` so the host LVM does not scan or

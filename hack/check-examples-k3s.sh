@@ -54,7 +54,7 @@ inventories=(
 )
 # A representative subset of the flags every inventory must end up passing to
 # k3s, plus the config keys — enough to detect a dropped/garbled value.
-required_flags=(--disable=traefik --disable-kube-proxy --flannel-backend=none --cluster-domain=cozy.local)
+required_flags=(--disable=traefik --disable=gateway-api-crd --disable-kube-proxy --flannel-backend=none --cluster-domain=cozy.local)
 required_config=(cluster-cidr service-cidr)
 
 err=0
@@ -125,13 +125,28 @@ for inv in "${inventories[@]}"; do
   cp "$inv" "$tmp/inv.yml"
   rendered=$(ansible-playbook "$tmp/top/probe.yml" --inventory "$tmp/inv.yml" \
     --connection local 2>/dev/null | grep -F 'PROBE' || true)
+  extra=${rendered#*extra=[}
+  extra=${extra%%] cfg=[*}
+  cfg=${rendered#*cfg=[}
+  # Whole tokens, not substrings: k3s does not validate --disable values, so
+  # --disable=gateway-api-crds would pass a substring match and disable
+  # nothing. --disable also takes a comma-separated list.
+  read -r -a args <<<"$extra"
+  disabled=,
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    case ${args[i]} in
+      --disable=*) disabled+=${args[i]#--disable=}, ;;
+      --disable) disabled+=${args[i + 1]:-}, ;;
+    esac
+  done
   for flag in "${required_flags[@]}"; do
-    if ! printf '%s' "$rendered" | grep --quiet -- "$flag"; then
-      fail "$inv: extra_server_args does not resolve '$flag' inside an imported play"
-    fi
+    case $flag in
+      --disable=*) [[ $disabled == *",${flag#--disable=},"* ]] ;;
+      *) [[ " ${args[*]} " == *" $flag "* ]] ;;
+    esac || fail "$inv: extra_server_args does not resolve '$flag' inside an imported play"
   done
   for key in "${required_config[@]}"; do
-    if ! printf '%s' "$rendered" | grep --quiet -- "$key"; then
+    if ! grep --quiet -- "$key" <<<"$cfg"; then
       fail "$inv: server_config_yaml does not resolve '$key' inside an imported play"
     fi
   done
