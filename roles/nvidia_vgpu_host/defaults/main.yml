@@ -1,13 +1,14 @@
 ---
-# Install a boot unit that restores vGPU-relevant GPU state on hosts
-# where the NVIDIA vGPU host driver is installed directly. Off by
-# default. Enabling it is not sufficient on its own: the unit still
-# declines to act unless its preconditions hold, and it touches only
-# GPUs named in cozystack_nvidia_vgpu_devices.
+# Install the restore unit, which brings back vGPU-relevant GPU state at
+# boot on hosts where the NVIDIA vGPU host driver is installed directly,
+# and the bind unit when a GPU is declared with vfio. Off by default.
+# Enabling it alone changes nothing: both units act only on GPUs named in
+# cozystack_nvidia_vgpu_devices, and the restore unit declines when its
+# preconditions do not hold.
 cozystack_enable_nvidia_vgpu_host: false
 
-# Which GPUs the boot unit may touch, and what it may do to each.
-# Empty means the unit is installed but inert. Nothing is derived from
+# Which GPUs the units may touch, and what they may do to each. Empty
+# means the restore unit is installed but inert. Nothing is derived from
 # the hardware: a card that is not named here is never touched,
 # whatever its PCI capabilities advertise.
 #
@@ -28,27 +29,43 @@ cozystack_enable_nvidia_vgpu_host: false
 #         "0000:41:00.5": 1160
 #
 # Setting both forms on one card needs driver and GPU support for
-# heterogeneous types on a single device. Every entry must ask for
-# something: sriov or mig set to true, a vgpu_profile, or a non-empty
-# vgpu_profiles. An address on its own is rejected rather than ignored.
+# heterogeneous types on a single device.
+#
+# A card given whole to VMs, bound to vfio-pci at every boot by its own
+# unit, ahead of the vGPU daemons and the kubelet:
+#
+#   cozystack_nvidia_vgpu_devices:
+#     - address: "0000:42:00.0"     # PCI address only, never a UUID
+#       vfio: true
+#
+# Every entry must ask for something: sriov, mig or vfio set to true, a
+# vgpu_profile, or a non-empty vgpu_profiles. An address on its own is
+# rejected rather than ignored. A vfio entry asks for nothing else.
 cozystack_nvidia_vgpu_devices: []
 
-# How long the unit waits for nvidia-smi to enumerate GPUs before it
-# gives up. The driver's own units may still be starting at that point,
-# and sriov-manage is known to race driver binding.
+# The cluster's GPU host layer owns the vGPU profiles of virtual
+# functions on this host. Profiles in cozystack_nvidia_vgpu_devices are
+# then rejected rather than skipped, so there is never a second source of
+# truth for them; sriov and mig are unaffected.
+cozystack_nvidia_vgpu_layout: false
+
+# How long the restore unit waits for nvidia-smi to enumerate GPUs
+# before it gives up. The driver's own units may still be starting at
+# that point, and sriov-manage is known to race driver binding.
 cozystack_nvidia_vgpu_wait_seconds: 120
 
-# Where the vGPU host driver installs sriov-manage. Also the unit's
-# ConditionPathExists: absent means either no host-installed driver or a
-# gpu-operator-managed vGPU Manager, and the unit skips.
+# Where the vGPU host driver installs sriov-manage. Also the restore
+# unit's ConditionPathExists: absent means either no host-installed
+# driver or a gpu-operator-managed vGPU Manager, and the restore unit
+# skips.
 cozystack_nvidia_vgpu_sriov_manage: /usr/lib/nvidia/sriov-manage
 
 # Driver root that gpu-operator's driver container mounts on the host.
 # Present at the same time as a host-installed driver leaves ownership
-# of the GPUs ambiguous, and the unit declines rather than guess.
+# of the GPUs ambiguous, and the restore unit declines rather than guess.
 cozystack_nvidia_vgpu_operator_driver_root: /run/nvidia/driver
 
-# Where the unit looks up PCI devices. There is no reason to change this
-# on a real host; it exists so the boot script's stages can be exercised
+# Where the units look up PCI devices. There is no reason to change this
+# on a real host; it exists so the boot scripts' stages can be exercised
 # against a fake device tree in tests instead of only on GPU hardware.
 cozystack_nvidia_vgpu_pci_root: /sys/bus/pci/devices

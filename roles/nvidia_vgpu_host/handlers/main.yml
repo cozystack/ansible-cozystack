@@ -1,4 +1,4 @@
 ---
-- name: Reload systemd for the vGPU host restore unit
+- name: Reload systemd for the vGPU host units
   ansible.builtin.systemd:
     daemon_reload: true
