@@ -56,9 +56,30 @@
       "matchStrings": [
         "#\\s*renovate:\\s*datasource=(?<datasource>[^\\s]+)\\s+depName=(?<depName>[^\\s]+)[\\s\\S]*?k3s_version:\\s*(?<currentValue>[^\\s]+)"
       ]
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^requirements\\.yml$/"
+      ],
+      "matchStrings": [
+        "name:\\s*(?<depName>\\S+)\\s+source:\\s*https://github\\.com/(?<packageName>\\S+?)\\.git\\s+type:\\s*git\\s+version:\\s*(?<currentValue>\\S+) # (?<currentDigest>[a-f0-9]{40})"
+      ],
+      "datasourceTemplate": "github-tags"
     }
   ],
   "packageRules": [
+    {
+      "matchManagers": ["ansible-galaxy"],
+      "matchFileNames": ["requirements.yml"],
+      "enabled": false
+    },
+    {
+      "description": "A new digest for an unchanged version means the tag was moved. Leave it to fail in CI instead of recording the new commit.",
+      "matchFileNames": ["requirements.yml"],
+      "matchUpdateTypes": ["digest"],
+      "enabled": false
+    },
     {
       "matchManagers": ["ansible-galaxy"],
       "matchPackageNames": ["cozystack.installer"],

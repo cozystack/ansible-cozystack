@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Enforce that version strings stay in sync across files that must agree.
-# Three independent invariants are checked; any drift fails the run.
+# Four independent invariants are checked; any drift fails the run.
 #
 # 1. cozy-installer chart version:
 #    - galaxy.yml:version
@@ -15,6 +15,9 @@
 # 3. k3s.orchestration collection version:
 #    - tests/requirements.yml: k3s.orchestration.version
 #    - examples/{rhel,suse,ubuntu}/requirements.yml: k3s.orchestration.version
+#
+# 4. every collection in requirements.yml, against the same collection in:
+#    - examples/{rhel,suse,ubuntu}/requirements.yml
 #
 # Requires mikefarah/yq (preinstalled on GitHub-hosted ubuntu runners).
 
@@ -119,5 +122,21 @@ report "k3s.orchestration" \
   "examples/suse/requirements.yml"                    "$orch_suse" \
   "examples/ubuntu/requirements.yml"                  "$orch_ubuntu" \
   || err=1
+
+# 4. collections pinned in requirements.yml
+pinned=$(yq --exit-status '.collections[].name' requirements.yml)
+for name in $pinned; do
+  pin_root=$(get_collection_version requirements.yml "$name")
+  pin_rhel=$(get_collection_version examples/rhel/requirements.yml "$name")
+  pin_suse=$(get_collection_version examples/suse/requirements.yml "$name")
+  pin_ubuntu=$(get_collection_version examples/ubuntu/requirements.yml "$name")
+
+  report "$name" \
+    "requirements.yml"                                "$pin_root" \
+    "examples/rhel/requirements.yml"                  "$pin_rhel" \
+    "examples/suse/requirements.yml"                  "$pin_suse" \
+    "examples/ubuntu/requirements.yml"                "$pin_ubuntu" \
+    || err=1
+done
 
 exit "$err"

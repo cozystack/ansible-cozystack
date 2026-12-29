@@ -7,6 +7,8 @@ Unreleased
 
 - **Breaking**: ``nvidia_vgpu_host`` now rejects two inventories it used to apply. A ``cozystack_nvidia_vgpu_devices`` entry with a key the role does not read, such as ``description`` or a misspelled ``vgpu_profle``, fails the run; before, the key was ignored and a misspelled setting was never applied. A ``cozystack_enable_nvidia_vgpu_host`` value other than ``true``, ``false``, ``yes``, ``no``, ``on``, ``off``, ``1`` or ``0`` fails the run too, an empty or null value or a typo such as ``"ture"`` included; before, such a value mostly read as false and removed the restore unit. Set the toggle to one of those values and drop unknown keys.
 
+- The required collections are now installed from their git repositories at pinned tags instead of the latest versions from Ansible Galaxy, so the controller needs access to github.com. The pinned ``community.general`` needs ansible-core 2.19 or later on the controller. The example ``requirements.yml`` files list ``community.library_inventory_filtering_v1`` as well, a dependency of ``community.general``. Copy the new entries into your own ``requirements.yml``.
+
 - Add opt-in platform OIDC and a separate parent k3s post-install playbook. After Keycloak discovery and signing keys are reachable from every server, the playbook writes a persistent additive drop-in and restarts changed servers one at a time. The generic role does not change host API authentication. Disabling the option leaves an existing API drop-in unmanaged. Until the next release, the OIDC workflow requires the collection from main or the current source checkout; the example pipelines keep their release pins.
 
 - The role docs list the minimal platform variants for

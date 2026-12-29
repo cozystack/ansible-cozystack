@@ -64,6 +64,9 @@ run_negative "k3s" "examples/suse/inventory.yml" \
 run_negative "k3s.orchestration" "tests/requirements.yml" \
   '(.collections[] | select(.name == "k3s.orchestration") | .version) = strenv(NEW)' "0.0.0-test"
 
+run_negative "community.general" "examples/suse/requirements.yml" \
+  '(.collections[] | select(.name == "community.general") | .version) = strenv(NEW)' "0.0.0-test"
+
 # Silent-failure guard: if a tracked key is deleted (yq extraction yields
 # an error / empty), the script must still exit nonzero instead of
 # reporting OK on an empty string. Covers the inherit_errexit and the
