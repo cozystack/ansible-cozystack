@@ -4,6 +4,10 @@
 # Prerequisites:
 #   ansible-galaxy collection install --requirements-file requirements.yml
 #
+# Add --force when cozystack.installer is already installed, from
+# requirements.yml or from another source: ansible-galaxy can't compare its
+# v-prefixed git tag with the installed version and fails.
+#
 # Usage:
 #   ansible-playbook site.yml
 
